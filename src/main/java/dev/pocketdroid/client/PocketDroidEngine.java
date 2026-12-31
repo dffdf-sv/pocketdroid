@@ -35,7 +35,7 @@ public final class PocketDroidEngine {
     public static final int GUEST_RAM_MB = 1024;
     public static final int VNC_PORT = 5901;
     private static final int QMP_PORT = 4444;
-    public static final String VIRTUAL_DISK_SIZE = "16T";
+    public static final String VIRTUAL_DISK_SIZE = "64G";
 
     private static final int PHONE_VIEW_WIDTH = 312;
     private static final int PHONE_VIEW_HEIGHT = 580;

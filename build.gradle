@@ -112,6 +112,19 @@ publishing {
     }
 }
 
+
+tasks.register('setupJar', Jar) {
+    dependsOn tasks.named('classes')
+    archiveFileName.set("pocketdroid-setup-${mod_version}.jar")
+    destinationDirectory.set(layout.buildDirectory.dir('setup-libs'))
+    from(sourceSets.main.output) {
+        include 'dev/pocketdroid/setup/**'
+    }
+    manifest {
+        attributes('Main-Class': 'dev.pocketdroid.setup.PocketDroidSetupApp')
+    }
+}
+
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
