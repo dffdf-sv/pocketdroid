@@ -22,7 +22,7 @@ The PocketDroid Setup companion app automates the Windows preparation steps:
 
 Download the PocketDroid-Setup-Windows-x64 artifact from the Build PocketDroid Setup App workflow. Extract the ZIP and run PocketDroid-Setup.exe. It includes its own Java runtime and does not need a separate Java installation.
 
-The setup app stores the configuration at:
+No Android Studio, Android SDK, or AVD is needed. PocketDroid uses its own QEMU-based VM engine and displays Android directly inside the Minecraft handset.\n\nThe setup app stores the configuration at:
 
     %USERPROFILE%\.pocketdroid\pocketdroid.properties
 
@@ -68,14 +68,14 @@ This is a custom PocketDroid management/capture/render engine built over QEMU, n
 6. Start Minecraft 1.21.11 with NeoForge 21.11.48 and PocketDroid 1.3.1.
 7. Press P (default key; configurable in Options → Controls → Miscellaneous) to open the phone. Right-clicking the held phone remains an alternative. Select Install Android from ISO.
 8. Complete Android installation in the live mirrored screen, then shut down the guest from Android.
-9. On later launches choose Boot installed Android. Installed apps and files remain on the background data disk.
+9. On later launches choose Boot installed Android from the PocketDroid Android page. The VM runs inside this mod; it does not launch Android Studio or a separate emulator window. Installed apps and files remain on the background data disk.
 
 The QEMU VNC and QMP endpoints bind to 127.0.0.1 only; they are not exposed to your LAN or the internet. QEMU uses host acceleration where available and falls back to software emulation if it is not.
 
 ## Mirroring and interaction
 
-- The Minecraft handset shows the Android guest framebuffer, not a replacement mock-up. The frame is fitted without stretching, with black letterboxing when guest and phone aspect ratios differ.
-- Mouse clicks and typed keyboard characters are forwarded to the guest using the local VNC connection. The captured texture uses nearest-neighbour filtering to avoid softening.
+- The Minecraft handset shows the Android guest framebuffer from PocketDroid's own QEMU VM. The handset keeps its portrait aspect ratio, shrinks to fit small windows, and never enlarges beyond native UI size. The Android framebuffer is fitted without stretching or cropping.
+- Mouse clicks and typed keyboard characters are forwarded to the guest using the local VNC connection. The captured texture uses a nearest-neighbour GPU sampler to keep pixels crisp instead of applying blur.
 - Android remains on its own launcher/home screen unless you open something yourself inside the mirrored screen.
 - Closing the Minecraft phone screen does not stop QEMU. Use F12 from the mirror view to stop it. PocketDroid sends an ACPI/QMP shutdown request first, then uses a forced stop only if the guest does not exit.
 - Installed APKs and files are stored on the background qcow2 disk, not in a Minecraft world or in the mod JAR.
@@ -92,7 +92,7 @@ Install a 64-bit Java 21 JDK, then run:
 .\gradlew.bat clean build
 ~~~
 
-The mod JAR is in build/libs/pocketdroid-1.3.2.jar.
+The mod JAR is in build/libs/pocketdroid-1.3.3.jar.
 
 ## Build the setup app
 

@@ -65,10 +65,12 @@ public final class PhoneScreen extends Screen {
     @Override
     protected void init() {
         super.init();
-        // Fit the whole handset to the current Minecraft GUI viewport. The scale is
-        // allowed to grow on large displays and shrink below 0.55 on small windows.
-        uiScale = Math.min((this.width - 32.0F) / 355.0F, (this.height - 32.0F) / 640.0F);
-        uiScale = Math.max(0.10F, uiScale);
+        // Fit the complete handset inside the GUI viewport. Preserve its portrait
+        // aspect ratio, shrink for small windows, and never upscale beyond native size.
+        float availableWidth = Math.max(1.0F, this.width - 32.0F);
+        float availableHeight = Math.max(1.0F, this.height - 32.0F);
+        uiScale = Math.min(1.0F, Math.min(availableWidth / 355.0F, availableHeight / 640.0F));
+        uiScale = Math.max(0.05F, uiScale);
         phoneLeft = Math.round((this.width - 355.0F * uiScale) / 2.0F + 5.0F * uiScale);
         phoneTop = Math.round((this.height - 640.0F * uiScale) / 2.0F);
     }
@@ -330,7 +332,7 @@ public final class PhoneScreen extends Screen {
         roundRect(g, 22, 238, 296, 52, 16, 0xFF2B3546);
         g.drawCenteredString(this.font, "Open Minecraft chat", 170, 257, WHITE);
         g.drawString(this.font, "Discord messages are handled by Discord", 27, 321, MUTED, false);
-        g.drawString(this.font, "in the Android emulator.", 27, 339, MUTED, false);
+        g.drawString(this.font, "inside PocketDroid Android.", 27, 339, MUTED, false);
     }
 
     private void renderSettings(GuiGraphics g) {
@@ -338,21 +340,24 @@ public final class PhoneScreen extends Screen {
         drawInfoRow(g, 184, "Minecraft", "Java Edition 1.21.11");
         drawInfoRow(g, 242, "Mod loader", "NeoForge 21.11.48");
         drawInfoRow(g, 300, "Java", "21");
-        drawInfoRow(g, 358, "Android SDK", AndroidEmulatorManager.findSdk().isPresent() ? "Detected" : "Not found");
+        drawInfoRow(g, 358, "PocketDroid VM", PocketDroidEngine.isRunning() ? "Running" : "Stopped");
         roundRect(g, 22, 438, 296, 48, 16, 0xFF2B3546);
         g.drawCenteredString(this.font, "Open Android settings", 170, 455, WHITE);
     }
 
     private void renderAndroid(GuiGraphics g) {
         roundRect(g, 22, 122, 296, 87, 18, 0xFF21384C);
-        g.drawString(this.font, "REAL ANDROID", 39, 140, 0xFFA9D9FF, false);
-        g.drawString(this.font, "Starts the official Android Emulator", 39, 162, WHITE, false);
-        g.drawString(this.font, "on your computer in its own window.", 39, 179, MUTED, false);
-        drawButton(g, 22, 229, 296, 48, "Start Android emulator", 0xFF347FC0);
-        drawButton(g, 22, 289, 296, 44, "Check installed virtual devices", PANEL);
-        drawButton(g, 22, 345, 296, 44, "Open Discord on Android", 0xFF343A75);
-        drawButton(g, 22, 401, 296, 44, "Open FaceTime link screen", 0xFF246C5B);
-        drawStatus(g, 22, 470, 296, statusMessage);
+        g.drawString(this.font, "POCKETDROID ANDROID", 39, 140, 0xFFA9D9FF, false);
+        g.drawString(this.font, "Runs inside this Minecraft phone.", 39, 162, WHITE, false);
+        g.drawString(this.font, "No Android Studio or SDK required.", 39, 179, MUTED, false);
+        drawButton(g, 22, 229, 296, 48, "Install Android from ISO", 0xFF347FC0);
+        drawButton(g, 22, 289, 296, 44, "Boot installed Android", 0xFF276E5C);
+        drawButton(g, 22, 345, 296, 44, "Open Android mirror", PANEL);
+        drawButton(g, 22, 401, 296, 44, "Stop Android VM", 0xFF773C4C);
+        String vmInfo = "VM: " + (PocketDroidEngine.isRunning() ? "Running" : "Stopped")
+                + " · Disk: " + (PocketDroidEngine.hasInstalledAndroid() ? "Ready" : "Not installed")
+                + " · ISO: " + (PocketDroidEngine.hasInstallerIso() ? "Ready" : "Not found");
+        drawStatus(g, 22, 458, 296, statusMessage.isBlank() ? vmInfo + "\n" + PocketDroidEngine.getStatus() : statusMessage);
     }
 
     private void renderDiscord(GuiGraphics g) {
@@ -367,8 +372,8 @@ public final class PhoneScreen extends Screen {
         drawDmRow(g, 22, 220, "Friends", "Your Discord friends and DMs", 0xFF5865F2);
         drawDmRow(g, 22, 281, "Servers", "Communities, channels and voice", 0xFF3E9B9A);
         drawDmRow(g, 22, 342, "Calls", "Voice and video in Discord", 0xFF7889D8);
-        drawButton(g, 22, 423, 296, 48, "Launch Discord app", PURPLE);
-        drawButton(g, 22, 482, 296, 44, "Open Discord in Android browser", 0xFF343A75);
+        drawButton(g, 22, 423, 296, 48, "Open PocketDroid Android", PURPLE);
+        drawButton(g, 22, 482, 296, 44, "Open PocketDroid Android", 0xFF343A75);
         drawStatus(g, 22, 540, 296, statusMessage);
     }
 
@@ -391,7 +396,7 @@ public final class PhoneScreen extends Screen {
                 36, 316, faceTimeLink.isBlank() ? MUTED : WHITE, false);
         drawButton(g, 22, 369, 296, 48, "Join FaceTime call", 0xFF197C68);
         g.drawString(this.font, "A link must be created by an Apple user.", 27, 438, MUTED, false);
-        g.drawString(this.font, "Android joins using Chrome in the emulator.", 27, 456, MUTED, false);
+        g.drawString(this.font, "Open Chrome inside PocketDroid Android to join.", 27, 456, MUTED, false);
         drawStatus(g, 22, 486, 296, statusMessage);
     }
 
@@ -515,10 +520,10 @@ public final class PhoneScreen extends Screen {
         }
 
         if (page == Page.ANDROID) {
-            if (hit(mouseX, mouseY, 22, 229, 296, 48)) launchAndroid();
-            else if (hit(mouseX, mouseY, 22, 289, 296, 44)) checkAndroidDevices();
-            else if (hit(mouseX, mouseY, 22, 345, 296, 44)) openDiscordApp();
-            else if (hit(mouseX, mouseY, 22, 401, 296, 44)) go(Page.FACETIME);
+            if (hit(mouseX, mouseY, 22, 229, 296, 48)) installAndroid();
+            else if (hit(mouseX, mouseY, 22, 289, 296, 44)) launchAndroid();
+            else if (hit(mouseX, mouseY, 22, 345, 296, 44)) go(Page.MIRROR);
+            else if (hit(mouseX, mouseY, 22, 401, 296, 44)) statusMessage = PocketDroidEngine.stop();
             return true;
         }
         if (page == Page.DISCORD) {
@@ -573,34 +578,36 @@ public final class PhoneScreen extends Screen {
         }
     }
 
-    private void launchAndroid() {
-        AndroidEmulatorManager.LaunchResult result = AndroidEmulatorManager.launchConfiguredOrFirstAvd();
-        statusMessage = result.message();
+    private void installAndroid() {
+        PocketDroidEngine.startInstaller();
+        go(Page.MIRROR);
     }
 
-    private void checkAndroidDevices() {
-        try {
-            var avds = AndroidEmulatorManager.listAvds();
-            statusMessage = avds.isEmpty() ? "No virtual devices found. Create a phone in Android Studio Device Manager."
-                    : "Available devices: " + String.join(", ", avds);
-        } catch (Exception exception) {
-            statusMessage = exception.getMessage() == null ? "Could not detect Android devices." : exception.getMessage();
-        }
+    private void launchAndroid() {
+        PocketDroidEngine.startInstalledAndroid();
+        go(Page.MIRROR);
     }
 
     private void openDiscordApp() {
-        AndroidEmulatorManager.LaunchResult result = AndroidEmulatorManager.launchInstalledAndroidApp("com.discord");
-        statusMessage = result.message();
+        // Discord is launched by the user inside the running PocketDroid Android guest.
+        PocketDroidEngine.startInstalledAndroid();
+        go(Page.MIRROR);
     }
 
     private void openDiscordWeb() {
-        AndroidEmulatorManager.LaunchResult result = AndroidEmulatorManager.openUrlInAndroidBrowser("https://discord.com/app");
-        statusMessage = result.message();
+        // Open the guest itself; its browser and web apps run inside PocketDroid.
+        PocketDroidEngine.startInstalledAndroid();
+        go(Page.MIRROR);
     }
 
     private void joinFaceTime() {
-        AndroidEmulatorManager.LaunchResult result = AndroidEmulatorManager.openUrlInAndroidBrowser(faceTimeLink.trim());
-        statusMessage = result.message();
+        if (faceTimeLink == null || faceTimeLink.isBlank()) {
+            statusMessage = "Paste a FaceTime invitation link first.";
+            return;
+        }
+        // FaceTime links are opened manually in the Android browser inside PocketDroid.
+        PocketDroidEngine.startInstalledAndroid();
+        go(Page.MIRROR);
     }
 
     @Override

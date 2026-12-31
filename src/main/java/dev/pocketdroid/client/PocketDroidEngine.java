@@ -71,6 +71,24 @@ public final class PocketDroidEngine {
         return FRAME.get();
     }
 
+    public static boolean hasInstalledAndroid() {
+        return configuredFileExists("diskPath", paths().disk());
+    }
+
+    public static boolean hasInstallerIso() {
+        return configuredFileExists("isoPath", paths().iso());
+    }
+
+    private static boolean configuredFileExists(String property, Path fallback) {
+        try {
+            EnginePaths enginePaths = paths();
+            Properties config = loadConfig(enginePaths);
+            return Files.isRegularFile(configuredPath(config.getProperty(property, ""), fallback));
+        } catch (IOException | RuntimeException exception) {
+            return false;
+        }
+    }
+
     public static EnginePaths paths() {
         Path home = Path.of(System.getProperty("user.home", "."), ".pocketdroid");
         return new EnginePaths(home, home.resolve("pocketdroid.properties"),
