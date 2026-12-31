@@ -6,6 +6,6 @@ public final class PhoneClient {
     private PhoneClient() {}
 
     public static void open() {
-        Minecraft.getInstance().setScreen(new PhoneScreen());
+        Minecraft.getInstance().setScreen(new PhoneScreen(PhoneScreen.Page.HOME));
     }
 }
