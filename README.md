@@ -18,7 +18,7 @@ The engine configures:
 - **1,024 MB guest RAM** (-m 1024).
 - Two virtual CPU cores.
 - Headless QEMU display, exposed only to localhost through VNC.
-- A dynamically allocated **512 GB qcow2 virtual disk**. It grows as Android writes data instead of reserving 512 GB immediately.
+- A dynamically allocated **16 TB qcow2 virtual disk**. It grows as Android writes data instead of reserving 16 TB immediately.
 - Persistent app installs, files and Android settings stored outside the Minecraft world in the user's .pocketdroid folder.
 
 This is a custom PocketDroid management/capture/render engine built over QEMU, not a CPU emulator rewritten from scratch. QEMU and a compatible Android x86_64 ISO are separate prerequisites. The guest is configured for 1 GB RAM; QEMU and host operating-system overhead mean total host RAM usage can exceed 1 GB.
@@ -39,22 +39,22 @@ The engine creates ~/.pocketdroid/pocketdroid.properties on first start. Edit it
 qemuPath=
 isoPath=C:/Users/you/.pocketdroid/android-x86.iso
 diskPath=C:/Users/you/.pocketdroid/android-data.qcow2
-diskSize=512G
+diskSize=16T
 ~~~
 
-The VNC endpoint binds to 127.0.0.1 only; it is not exposed to your LAN or the internet.
+The VNC and QMP endpoints bind to 127.0.0.1 only; they are not exposed to your LAN or the internet. QEMU uses hardware acceleration when available (WHPX on Windows, KVM on Linux, HVF on macOS) and falls back to TCG if unavailable.
 
 ## Mirroring and interaction
 
 - The Minecraft handset shows the Android guest framebuffer, not a replacement mock-up.
 - Mouse clicks and typed keyboard characters are forwarded to the guest using the local VNC connection.
 - Android remains on its own launcher/home screen unless you open something yourself inside the mirrored screen.
-- Closing the Minecraft phone screen does not stop QEMU. Use F12 from the mirror view to stop it.
+- Closing the Minecraft phone screen does not stop QEMU. Use F12 from the mirror view to stop it. PocketDroid sends an ACPI/QMP shutdown request first, then uses a forced stop only if the guest does not exit.
 - Installed APKs and files are stored on the background qcow2 disk, not in a Minecraft world or in the mod JAR.
 
 ## Storage and memory limits
 
-The 512 GB figure is the virtual disk's maximum capacity, not guaranteed physical capacity. The qcow2 image is sparse and only allocates host disk space as data is written; actual storage is limited by the free space on the computer. The 1,024 MB setting caps guest RAM, but total QEMU process memory includes host-side overhead and is not a strict 1 GB host-process limit.
+The 16 TB figure is the virtual disk's maximum capacity, not preallocated or guaranteed physical capacity. The qcow2 file grows as Android writes data, so Minecraft worlds and Minecraft save files do not limit Android storage. Actual storage is limited by free space on the host drive. The 1,024 MB setting caps configured Android guest RAM; QEMU and host operating-system overhead mean total host memory use can exceed 1 GB.
 
 ## Discord and FaceTime
 

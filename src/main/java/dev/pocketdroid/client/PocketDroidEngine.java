@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class PocketDroidEngine {
     public static final int GUEST_RAM_MB = 1024;
     public static final int VNC_PORT = 5901;
-    public static final String VIRTUAL_DISK_SIZE = "512G";
+    private static final int QMP_PORT = 4444;
+    public static final String VIRTUAL_DISK_SIZE = "16T";
 
     private static final int PHONE_VIEW_WIDTH = 312;
     private static final int PHONE_VIEW_HEIGHT = 580;
@@ -94,12 +95,24 @@ public final class PocketDroidEngine {
             }
 
             Path disk = configuredPath(config.getProperty("diskPath", ""), paths.disk());
-            if (!Files.exists(disk)) {
+            Path iso = configuredPath(config.getProperty("isoPath", ""), paths.iso());
+            if (install && !Files.isRegularFile(iso)) {
+                status = "Android installer ISO not found. Put a bootable Android-x86 or compatible x86_64 ISO at "
+                        + iso + " or set isoPath in " + paths.properties();
+                return status;
+            }
+            if (!install && !Files.isRegularFile(disk)) {
+                status = "No Android virtual disk exists yet. Choose Install Android from ISO first.";
+                return status;
+            }
+            if (install && !Files.exists(disk)) {
                 Path qemuImg = findQemuImg(qemu);
                 if (qemuImg == null) {
                     status = "qemu-img was not found beside QEMU. Install the QEMU tools package to create the persistent virtual disk.";
                     return status;
                 }
+                Path diskParent = disk.getParent();
+                if (diskParent != null) Files.createDirectories(diskParent);
                 String virtualSize = safeDiskSize(config.getProperty("diskSize", VIRTUAL_DISK_SIZE));
                 Process create = new ProcessBuilder(qemuImg.toString(), "create", "-f", "qcow2",
                         disk.toString(), virtualSize).redirectErrorStream(true).start();
@@ -109,16 +122,9 @@ public final class PocketDroidEngine {
                     return status;
                 }
                 if (create.exitValue() != 0) {
-                    status = "qemu-img could not create the virtual disk. Check the engine log and disk permissions.";
+                    status = "qemu-img could not create the sparse virtual disk. Check disk permissions and available host storage.";
                     return status;
                 }
-            }
-
-            Path iso = configuredPath(config.getProperty("isoPath", ""), paths.iso());
-            if (install && !Files.isRegularFile(iso)) {
-                status = "Android installer ISO not found. Put a bootable Android-x86 or Bliss OS x86_64 ISO at "
-                        + iso + " or set isoPath in " + paths.properties();
-                return status;
             }
             if (isRunning()) {
                 status = "Background Android is already running.";
@@ -132,13 +138,15 @@ public final class PocketDroidEngine {
             command.add(qemu.toString());
             command.addAll(List.of(
                     "-name", "PocketDroid Android",
-                    "-machine", "pc",
+                    "-machine", machineWithAcceleration(),
                     "-cpu", "qemu64",
                     "-smp", "2",
                     "-m", Integer.toString(GUEST_RAM_MB),
                     "-vga", "std",
-                    "-display", "none",
-                    "-vnc", "127.0.0.1:1,share=force",
+                    "-display", "vnc=127.0.0.1:1",
+                    "-usb",
+                    "-device", "usb-tablet",
+                    "-qmp", "tcp:127.0.0.1:" + QMP_PORT + ",server=on,wait=off",
                     "-rtc", "base=localtime",
                     "-netdev", "user,id=net0",
                     "-device", "e1000,netdev=net0",
@@ -168,23 +176,34 @@ public final class PocketDroidEngine {
     public static synchronized String stop() {
         closeVnc();
         Process process = qemuProcess;
-        qemuProcess = null;
         FRAME.set(null);
         if (process == null || !process.isAlive()) {
+            qemuProcess = null;
             status = "Background Android is stopped.";
             return status;
         }
-        process.destroy();
-        try {
-            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+        status = "Sending Android a graceful shutdown request. Its data disk will be preserved.";
+        Thread shutdown = new Thread(() -> {
+            requestGuestPowerdown();
+            try {
+                if (!process.waitFor(20, TimeUnit.SECONDS)) {
+                    process.destroy();
+                    if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                        process.destroyForcibly();
+                        process.waitFor(2, TimeUnit.SECONDS);
+                    }
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
                 process.destroyForcibly();
-                process.waitFor(2, TimeUnit.SECONDS);
             }
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            process.destroyForcibly();
-        }
-        status = "Background Android stopped. Its virtual disk and installed apps are preserved.";
+            synchronized (PocketDroidEngine.class) {
+                if (qemuProcess == process) qemuProcess = null;
+            }
+            status = "Background Android stopped. Its virtual disk and installed apps are preserved.";
+        }, "PocketDroid-VM-Shutdown");
+        shutdown.setDaemon(true);
+        shutdown.start();
         return status;
     }
 
@@ -258,8 +277,44 @@ public final class PocketDroidEngine {
     }
 
     private static String safeDiskSize(String value) {
-        if (value == null || !value.trim().matches("(?i)\\d{1,6}[KMGTP]")) return VIRTUAL_DISK_SIZE;
+        if (value == null || !value.trim().matches("(?i)\\d{1,6}[KMGT]")) return VIRTUAL_DISK_SIZE;
         return value.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String machineWithAcceleration() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (os.contains("win")) return "pc,accel=whpx:tcg";
+        if (os.contains("mac")) return "pc,accel=hvf:tcg";
+        return "pc,accel=kvm:tcg";
+    }
+
+    private static void requestGuestPowerdown() {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", QMP_PORT), 1500);
+            socket.setSoTimeout(1500);
+            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                 var writer = new java.io.BufferedWriter(new java.io.OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))) {
+                if (reader.readLine() == null) return; // QMP greeting.
+                writer.write("{\"execute\":\"qmp_capabilities\"}\r\n");
+                writer.flush();
+                readQmpReply(reader);
+                writer.write("{\"execute\":\"system_powerdown\"}\r\n");
+                writer.flush();
+                readQmpReply(reader);
+            }
+        } catch (IOException ignored) {
+            // Fall back to process termination after the shutdown grace period.
+        }
+    }
+
+    private static void readQmpReply(java.io.BufferedReader reader) throws IOException {
+        for (int i = 0; i < 16; i++) {
+            String line = reader.readLine();
+            if (line == null) return;
+            if (line.contains("\"return\":") || line.contains("\"error\":")) return;
+            // QMP can send asynchronous events between command replies.
+        }
+        throw new IOException("QMP did not return a command response.");
     }
 
     private static Path findExecutable(String configured, String name) {
@@ -513,7 +568,7 @@ public final class PocketDroidEngine {
             output.flush();
         }
 
-        private void requestFrame(boolean incremental) throws IOException {
+        private synchronized void requestFrame(boolean incremental) throws IOException {
             output.writeByte(3);
             output.writeByte(incremental ? 1 : 0);
             output.writeShort(0);
