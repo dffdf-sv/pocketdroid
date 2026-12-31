@@ -4,6 +4,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
@@ -69,9 +72,9 @@ public final class PhoneScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(0, 0, this.width, this.height, 0xB9000000);
-        graphics.pose().pushPose();
-        graphics.pose().translate(phoneLeft, phoneTop, 0.0F);
-        graphics.pose().scale(uiScale, uiScale, 1.0F);
+        graphics.pose().pushMatrix();
+        graphics.pose().translate((float) phoneLeft, (float) phoneTop);
+        graphics.pose().scale(uiScale, uiScale);
 
         // Polished aluminium frame, black glass bezel, camera island and side buttons.
         roundRect(graphics, -5, 4, 350, 632, 46, 0xFF050609);
@@ -94,7 +97,7 @@ public final class PhoneScreen extends Screen {
             renderApp(graphics);
         }
         drawGestureBar(graphics);
-        graphics.pose().popPose();
+        graphics.pose().popMatrix();
         super.render(graphics, mouseX, mouseY, partialTick);
     }
 
@@ -360,11 +363,11 @@ public final class PhoneScreen extends Screen {
     }
 
     private void drawLargeText(GuiGraphics g, String text, int x, int y, float scale, int color) {
-        g.pose().pushPose();
-        g.pose().translate(x, y, 0.0F);
-        g.pose().scale(scale, scale, 1.0F);
+        g.pose().pushMatrix();
+        g.pose().translate((float) x, (float) y);
+        g.pose().scale(scale, scale);
         g.drawString(this.font, text, 0, 0, color, false);
-        g.pose().popPose();
+        g.pose().popMatrix();
     }
 
     private static void roundRect(GuiGraphics g, int x, int y, int width, int height, int radius, int color) {
@@ -401,8 +404,13 @@ public final class PhoneScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button != 0 || !hit(mouseX, mouseY, 8, 8, 324, 624)) return super.mouseClicked(mouseX, mouseY, button);
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        double mouseX = event.x();
+        double mouseY = event.y();
+        int button = event.button();
+        if (button != GLFW.GLFW_MOUSE_BUTTON_1 || !hit(mouseX, mouseY, 8, 8, 324, 624)) {
+            return super.mouseClicked(event, doubleClick);
+        }
         faceTimeInputFocused = false;
 
         if (page == Page.HOME) {
@@ -512,7 +520,10 @@ public final class PhoneScreen extends Screen {
     }
 
     @Override
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+    public boolean keyPressed(KeyEvent event) {
+        int keyCode = event.key();
+        int scanCode = event.scancode();
+        int modifiers = event.modifiers();
         if (page == Page.FACETIME && faceTimeInputFocused) {
             if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
                 joinFaceTime();
@@ -540,16 +551,18 @@ public final class PhoneScreen extends Screen {
             go(Page.HOME);
             return true;
         }
-        return super.keyPressed(keyCode, scanCode, modifiers);
+        return super.keyPressed(event);
     }
 
     @Override
-    public boolean charTyped(char codePoint, int modifiers) {
-        if (page == Page.FACETIME && faceTimeInputFocused && !Character.isISOControl(codePoint) && faceTimeLink.length() < 512) {
-            faceTimeLink += codePoint;
+    public boolean charTyped(CharacterEvent event) {
+        int codePoint = event.codepoint();
+        if (page == Page.FACETIME && faceTimeInputFocused && Character.isValidCodePoint(codePoint)
+                && !Character.isISOControl(codePoint) && faceTimeLink.length() < 512) {
+            faceTimeLink += new String(Character.toChars(codePoint));
             return true;
         }
-        return super.charTyped(codePoint, modifiers);
+        return super.charTyped(event);
     }
 
     private static final class ExpressionParser {
