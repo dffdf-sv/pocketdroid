@@ -22,7 +22,9 @@ The PocketDroid Setup companion app automates the Windows preparation steps:
 
 Download the PocketDroid-Setup-Windows-x64 artifact from the Build PocketDroid Setup App workflow. Extract the ZIP and run PocketDroid-Setup.exe. It includes its own Java runtime and does not need a separate Java installation.
 
-No Android Studio, Android SDK, or AVD is needed. PocketDroid uses its own QEMU-based VM engine and displays Android directly inside the Minecraft handset.\n\nThe setup app stores the configuration at:
+No Android Studio, Android SDK, or AVD is needed. PocketDroid uses its own QEMU-based VM engine and displays Android directly inside the Minecraft handset.
+
+The setup app stores the configuration at:
 
     %USERPROFILE%\.pocketdroid\pocketdroid.properties
 
@@ -65,8 +67,8 @@ This is a custom PocketDroid management/capture/render engine built over QEMU, n
 3. Select an Android x86_64 ISO (not a ZIP archive).
 4. Choose a data folder and the desired virtual disk limit. 64 GB is recommended.
 5. Click Prepare Android VM.
-6. Start Minecraft 1.21.11 with NeoForge 21.11.48 and PocketDroid 1.3.1.
-7. Press P (default key; configurable in Options → Controls → Miscellaneous) to open the phone. Right-clicking the held phone remains an alternative. Select Install Android from ISO.
+6. Start Minecraft 1.21.11 with NeoForge 21.11.48 and PocketDroid 1.3.3.
+7. Press P (default key; configurable in Options → Controls → Miscellaneous) to open the phone. Right-clicking the held phone remains an alternative. Open the Android page and select Install Android from ISO. Android then boots in the PocketDroid mirror inside Minecraft.
 8. Complete Android installation in the live mirrored screen, then shut down the guest from Android.
 9. On later launches choose Boot installed Android from the PocketDroid Android page. The VM runs inside this mod; it does not launch Android Studio or a separate emulator window. Installed apps and files remain on the background data disk.
 
