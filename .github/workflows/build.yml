@@ -25,28 +25,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Remove stale local NeoGradle outputs
+      - name: Remove stale Gradle outputs
         run: rm -rf build .gradle
 
-      - name: Build JAR
+      - name: Build JAR with ModDevGradle
         run: bash ./gradlew --no-daemon --no-parallel --max-workers=1 --no-build-cache --no-configuration-cache clean build --stacktrace
-
-      - name: Diagnose NeoForge patch archive
-        if: always()
-        shell: bash
-        run: |
-          echo "=== Extracted build archive contents ==="
-          if [ -d build/tmp/.cache/expanded ]; then find build/tmp/.cache/expanded -maxdepth 4 -type f -print | head -200; fi
-          echo "=== Cached NeoForge/NeoForm JARs and patch entries ==="
-          find "$HOME/.gradle/caches/modules-2/files-2.1" -type f -name '*.jar' 2>/dev/null | grep -E 'neoforged|neoform' | while IFS= read -r jarfile; do
-            echo "--- $jarfile"
-            jar tf "$jarfile" 2>/dev/null | grep -E '(^|/)(patches\\.lzma|config\\.json)$|patches\\.lzma' || true
-          done
 
       - name: Upload JAR artifact
         uses: actions/upload-artifact@v4
