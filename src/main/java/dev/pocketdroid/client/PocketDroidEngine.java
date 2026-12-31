@@ -1,6 +1,9 @@
 package dev.pocketdroid.client;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuSampler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
@@ -239,8 +242,7 @@ public final class PocketDroidEngine {
                 Minecraft.getInstance().getTextureManager().release(MIRROR_TEXTURE);
                 dynamicTexture = null;
             }
-            dynamicTexture = new DynamicTexture(() -> "PocketDroid Android mirror", image);
-            dynamicTexture.setFilter(false, false);
+            dynamicTexture = new NearestDynamicTexture(() -> "PocketDroid Android mirror", image);
             Minecraft.getInstance().getTextureManager().register(MIRROR_TEXTURE, dynamicTexture);
             textureWidth = frame.width();
             textureHeight = frame.height();
@@ -417,6 +419,23 @@ public final class PocketDroidEngine {
             dynamicTexture = null;
         }
         uploadedRevision = -1L;
+    }
+
+
+    /**
+     * Dynamic textures in 1.21.11 use a separate GPU sampler. Returning the
+     * cached nearest-neighbour sampler keeps the mirrored Android framebuffer
+     * crisp when Minecraft scales it to the phone viewport.
+     */
+    private static final class NearestDynamicTexture extends DynamicTexture {
+        private NearestDynamicTexture(java.util.function.Supplier<String> label, NativeImage image) {
+            super(label, image);
+        }
+
+        @Override
+        public GpuSampler getSampler() {
+            return RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        }
     }
 
     private static String safeMessage(Exception exception) {
