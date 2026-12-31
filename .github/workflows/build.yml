@@ -30,11 +30,11 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Gradle and cache dependencies
-        uses: gradle/actions/setup-gradle@v4
+      - name: Remove stale local NeoGradle outputs
+        run: rm -rf build .gradle
 
       - name: Build JAR
-        run: bash ./gradlew --no-daemon clean build
+        run: bash ./gradlew --no-daemon --no-parallel --max-workers=1 --no-build-cache --no-configuration-cache clean build --stacktrace
 
       - name: Upload JAR artifact
         uses: actions/upload-artifact@v4
