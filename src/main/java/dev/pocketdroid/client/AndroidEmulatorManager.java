@@ -147,8 +147,9 @@ public final class AndroidEmulatorManager {
             throw new IOException("ADB could not list connected devices: " + result.output().trim());
         }
         return result.output().lines().map(String::trim)
-                .filter(line -> line.startsWith("emulator-") && line.endsWith("device"))
-                .map(line -> line.split("\\s+")[0]).findFirst().orElse(null);
+                .map(line -> line.split("\\s+"))
+                .filter(parts -> parts.length >= 2 && parts[0].startsWith("emulator-") && parts[1].equals("device"))
+                .map(parts -> parts[0]).findFirst().orElse(null);
     }
 
     private static Path findAdbExecutable() throws IOException {
