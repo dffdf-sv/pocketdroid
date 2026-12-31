@@ -21,6 +21,15 @@ sourceSets.main.resources {
 repositories {
 }
 
+sourceSets {
+    setupApp {
+        java {
+            srcDir 'src/main/java'
+            include 'dev/pocketdroid/setup/**'
+        }
+    }
+}
+
 base {
     archivesName = mod_id
 }
@@ -114,12 +123,10 @@ publishing {
 
 
 tasks.register('setupJar', Jar) {
-    dependsOn tasks.named('classes')
+    dependsOn tasks.named('setupAppClasses')
     archiveFileName.set("pocketdroid-setup-${mod_version}.jar")
     destinationDirectory.set(layout.buildDirectory.dir('setup-libs'))
-    from(sourceSets.main.output) {
-        include 'dev/pocketdroid/setup/**'
-    }
+    from(sourceSets.setupApp.output)
     manifest {
         attributes('Main-Class': 'dev.pocketdroid.setup.PocketDroidSetupApp')
     }
