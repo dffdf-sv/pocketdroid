@@ -1,0 +1,583 @@
+package dev.pocketdroid.client;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.Identifier;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Properties;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * PocketDroid's own lightweight VM supervisor and RFB/VNC screen-mirror engine.
+ *
+ * QEMU runs Android as a headless guest with exactly 1024 MiB of configured guest RAM.
+ * The guest disk is a sparse qcow2 image stored outside Minecraft saves.
+ */
+public final class PocketDroidEngine {
+    public static final int GUEST_RAM_MB = 1024;
+    public static final int VNC_PORT = 5901;
+    public static final String VIRTUAL_DISK_SIZE = "512G";
+
+    private static final int PHONE_VIEW_WIDTH = 312;
+    private static final int PHONE_VIEW_HEIGHT = 580;
+    private static final Identifier MIRROR_TEXTURE = Identifier.fromNamespaceAndPath("pocketdroid", "dynamic/android_mirror");
+    private static final AtomicReference<Frame> FRAME = new AtomicReference<>();
+
+    private static volatile String status = "Android engine is stopped.";
+    private static volatile Process qemuProcess;
+    private static volatile VncClient vncClient;
+    private static DynamicTexture dynamicTexture;
+    private static int textureWidth;
+    private static int textureHeight;
+    private static long uploadedRevision = -1L;
+
+    private PocketDroidEngine() {}
+
+    public record Frame(int width, int height, int[] pixels, long revision) {}
+    public record EnginePaths(Path home, Path properties, Path disk, Path iso) {}
+
+    public static String getStatus() {
+        return status;
+    }
+
+    public static boolean isRunning() {
+        Process process = qemuProcess;
+        return process != null && process.isAlive();
+    }
+
+    public static Frame latestFrame() {
+        return FRAME.get();
+    }
+
+    public static EnginePaths paths() {
+        Path home = Path.of(System.getProperty("user.home", "."), ".pocketdroid");
+        return new EnginePaths(home, home.resolve("pocketdroid.properties"),
+                home.resolve("android-data.qcow2"), home.resolve("android-x86.iso"));
+    }
+
+    public static synchronized String startInstaller() {
+        return start(true);
+    }
+
+    public static synchronized String startInstalledAndroid() {
+        return start(false);
+    }
+
+    private static String start(boolean install) {
+        try {
+            EnginePaths paths = paths();
+            Files.createDirectories(paths.home());
+            Properties config = loadConfig(paths);
+            Path qemu = findExecutable(config.getProperty("qemuPath", ""), "qemu-system-x86_64");
+            if (qemu == null) {
+                status = "QEMU was not found. Install 64-bit QEMU and add qemu-system-x86_64 to PATH, or set qemuPath in "
+                        + paths.properties();
+                return status;
+            }
+
+            Path disk = configuredPath(config.getProperty("diskPath", ""), paths.disk());
+            if (!Files.exists(disk)) {
+                Path qemuImg = findQemuImg(qemu);
+                if (qemuImg == null) {
+                    status = "qemu-img was not found beside QEMU. Install the QEMU tools package to create the persistent virtual disk.";
+                    return status;
+                }
+                String virtualSize = safeDiskSize(config.getProperty("diskSize", VIRTUAL_DISK_SIZE));
+                Process create = new ProcessBuilder(qemuImg.toString(), "create", "-f", "qcow2",
+                        disk.toString(), virtualSize).redirectErrorStream(true).start();
+                if (!create.waitFor(45, TimeUnit.SECONDS)) {
+                    create.destroyForcibly();
+                    status = "Creating the virtual disk timed out.";
+                    return status;
+                }
+                if (create.exitValue() != 0) {
+                    status = "qemu-img could not create the virtual disk. Check the engine log and disk permissions.";
+                    return status;
+                }
+            }
+
+            Path iso = configuredPath(config.getProperty("isoPath", ""), paths.iso());
+            if (install && !Files.isRegularFile(iso)) {
+                status = "Android installer ISO not found. Put a bootable Android-x86 or Bliss OS x86_64 ISO at "
+                        + iso + " or set isoPath in " + paths.properties();
+                return status;
+            }
+            if (isRunning()) {
+                status = "Background Android is already running.";
+                ensureVncConnection();
+                return status;
+            }
+
+            closeVnc();
+            FRAME.set(null);
+            List<String> command = new ArrayList<>();
+            command.add(qemu.toString());
+            command.addAll(List.of(
+                    "-name", "PocketDroid Android",
+                    "-machine", "pc",
+                    "-cpu", "qemu64",
+                    "-smp", "2",
+                    "-m", Integer.toString(GUEST_RAM_MB),
+                    "-vga", "std",
+                    "-display", "none",
+                    "-vnc", "127.0.0.1:1,share=force",
+                    "-rtc", "base=localtime",
+                    "-netdev", "user,id=net0",
+                    "-device", "e1000,netdev=net0",
+                    "-drive", "file=" + disk + ",if=ide,index=0,media=disk,format=qcow2"
+            ));
+            if (install) {
+                command.addAll(List.of("-cdrom", iso.toString(), "-boot", "order=dc"));
+            } else {
+                command.addAll(List.of("-boot", "order=c"));
+            }
+
+            Path log = paths.home().resolve("qemu.log");
+            qemuProcess = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            status = "Starting headless Android VM (1,024 MB guest RAM). Connecting the in-game mirror...";
+            connectVncInBackground(qemuProcess);
+            return status;
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            status = "Android VM startup was interrupted.";
+            return status;
+        } catch (Exception exception) {
+            status = "Android VM could not start: " + safeMessage(exception);
+            return status;
+        }
+    }
+
+    public static synchronized String stop() {
+        closeVnc();
+        Process process = qemuProcess;
+        qemuProcess = null;
+        FRAME.set(null);
+        if (process == null || !process.isAlive()) {
+            status = "Background Android is stopped.";
+            return status;
+        }
+        process.destroy();
+        try {
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(2, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+        }
+        status = "Background Android stopped. Its virtual disk and installed apps are preserved.";
+        return status;
+    }
+
+    public static void click(int x, int y) {
+        VncClient client = vncClient;
+        Frame frame = FRAME.get();
+        if (client == null || frame == null) return;
+        int mappedX = Math.max(0, Math.min(frame.width() - 1, x * frame.width() / PHONE_VIEW_WIDTH));
+        int mappedY = Math.max(0, Math.min(frame.height() - 1, y * frame.height() / PHONE_VIEW_HEIGHT));
+        client.click(mappedX, mappedY);
+    }
+
+    public static void key(int keysym) {
+        VncClient client = vncClient;
+        if (client != null) client.keyTap(keysym);
+    }
+
+    public static Identifier updateTexture() {
+        Frame frame = FRAME.get();
+        if (frame == null) return null;
+        if (frame.revision() == uploadedRevision && dynamicTexture != null) return MIRROR_TEXTURE;
+
+        NativeImage image = new NativeImage(frame.width(), frame.height(), false);
+        int[] pixels = frame.pixels();
+        for (int y = 0, index = 0; y < frame.height(); y++) {
+            for (int x = 0; x < frame.width(); x++, index++) {
+                image.setPixel(x, y, pixels[index]);
+            }
+        }
+
+        if (dynamicTexture == null || textureWidth != frame.width() || textureHeight != frame.height()) {
+            if (dynamicTexture != null) {
+                Minecraft.getInstance().getTextureManager().release(MIRROR_TEXTURE);
+                dynamicTexture = null;
+            }
+            dynamicTexture = new DynamicTexture("PocketDroid Android mirror", image);
+            Minecraft.getInstance().getTextureManager().register(MIRROR_TEXTURE, dynamicTexture);
+            textureWidth = frame.width();
+            textureHeight = frame.height();
+        } else {
+            NativeImage previous = dynamicTexture.getPixels();
+            if (previous != null) previous.copyFrom(image);
+            image.close();
+            dynamicTexture.upload();
+        }
+        uploadedRevision = frame.revision();
+        return MIRROR_TEXTURE;
+    }
+
+    private static Properties loadConfig(EnginePaths paths) throws IOException {
+        Properties config = new Properties();
+        if (Files.isRegularFile(paths.properties())) {
+            try (var reader = Files.newBufferedReader(paths.properties())) {
+                config.load(reader);
+            }
+        } else {
+            config.setProperty("qemuPath", "");
+            config.setProperty("isoPath", paths.iso().toString());
+            config.setProperty("diskPath", paths.disk().toString());
+            config.setProperty("diskSize", VIRTUAL_DISK_SIZE);
+            try (var writer = Files.newBufferedWriter(paths.properties())) {
+                config.store(writer, "PocketDroid background Android engine. Blank qemuPath uses automatic detection.");
+            }
+        }
+        return config;
+    }
+
+    private static Path configuredPath(String configured, Path fallback) {
+        if (configured == null || configured.isBlank()) return fallback;
+        return Path.of(configured.trim()).toAbsolutePath().normalize();
+    }
+
+    private static String safeDiskSize(String value) {
+        if (value == null || !value.trim().matches("(?i)\\d{1,6}[KMGTP]")) return VIRTUAL_DISK_SIZE;
+        return value.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static Path findExecutable(String configured, String name) {
+        if (configured != null && !configured.isBlank()) {
+            Path path = Path.of(configured.trim());
+            if (Files.isRegularFile(path)) return path;
+        }
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        String exe = os.contains("win") ? name + ".exe" : name;
+        List<Path> candidates = new ArrayList<>();
+        Path home = Path.of(System.getProperty("user.home", "."));
+        if (os.contains("win")) {
+            candidates.add(Path.of("C:/Program Files/qemu", exe));
+            candidates.add(Path.of("C:/Program Files/QEMU", exe));
+            candidates.add(home.resolve("scoop/apps/qemu/current/" + exe));
+        } else if (os.contains("mac")) {
+            candidates.add(Path.of("/opt/homebrew/bin", exe));
+            candidates.add(Path.of("/usr/local/bin", exe));
+        } else {
+            candidates.add(Path.of("/usr/bin", exe));
+            candidates.add(Path.of("/usr/local/bin", exe));
+        }
+        for (Path candidate : candidates) if (Files.isRegularFile(candidate)) return candidate;
+        return findOnPath(exe);
+    }
+
+    private static Path findQemuImg(Path qemu) {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        String name = os.contains("win") ? "qemu-img.exe" : "qemu-img";
+        Path beside = qemu.getParent().resolve(name);
+        return Files.isRegularFile(beside) ? beside : findExecutable("", "qemu-img");
+    }
+
+    private static Path findOnPath(String executable) {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        String command = os.contains("win") ? "where.exe" : "which";
+        try {
+            Process process = new ProcessBuilder(command, executable).redirectErrorStream(true).start();
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (process.exitValue() != 0) return null;
+            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(process.getInputStream()))) {
+                String found = reader.readLine();
+                return found == null || found.isBlank() ? null : Path.of(found.trim());
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void connectVncInBackground(Process process) {
+        Thread thread = new Thread(() -> {
+            long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+            while (System.nanoTime() < deadline && process.isAlive()) {
+                try {
+                    VncClient client = new VncClient();
+                    client.connect("127.0.0.1", VNC_PORT);
+                    vncClient = client;
+                    status = "Android is running in the background. Live screen mirror connected.";
+                    client.readLoop();
+                    if (process.isAlive()) status = "Android mirror disconnected. Re-open the phone to reconnect.";
+                    return;
+                } catch (Exception exception) {
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+            if (!process.isAlive()) status = "Android VM exited. Check " + paths().home().resolve("qemu.log");
+            else status = "Timed out connecting to the Android screen mirror. Check qemu.log.";
+        }, "PocketDroid-VNC");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static synchronized void ensureVncConnection() {
+        if (vncClient != null || !isRunning()) return;
+        Process process = qemuProcess;
+        connectVncInBackground(process);
+    }
+
+    private static synchronized void closeVnc() {
+        VncClient client = vncClient;
+        vncClient = null;
+        if (client != null) client.close();
+        if (dynamicTexture != null) {
+            Minecraft.getInstance().execute(() -> {
+                try {
+                    Minecraft.getInstance().getTextureManager().release(MIRROR_TEXTURE);
+                } catch (Exception ignored) {
+                    // The game may be shutting down while the VM keeps running.
+                }
+            });
+            dynamicTexture = null;
+        }
+        uploadedRevision = -1L;
+    }
+
+    private static String safeMessage(Exception exception) {
+        String message = exception.getMessage();
+        return message == null || message.isBlank() ? exception.getClass().getSimpleName() : message;
+    }
+
+    private static final class VncClient implements AutoCloseable {
+        private Socket socket;
+        private DataInputStream input;
+        private DataOutputStream output;
+        private volatile boolean running;
+        private int width;
+        private int height;
+        private int[] framebuffer;
+
+        void connect(String host, int port) throws IOException {
+            socket = new Socket();
+            socket.connect(new InetSocketAddress(host, port), 1800);
+            socket.setTcpNoDelay(true);
+            socket.setSoTimeout(0);
+            input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            handshake();
+            running = true;
+        }
+
+        private void handshake() throws IOException {
+            byte[] serverVersion = new byte[12];
+            input.readFully(serverVersion);
+            String version = new String(serverVersion, StandardCharsets.US_ASCII);
+            if (!version.startsWith("RFB 003.")) throw new IOException("Unsupported VNC server version: " + version);
+            output.write("RFB 003.008\n".getBytes(StandardCharsets.US_ASCII));
+            output.flush();
+
+            int count = input.readUnsignedByte();
+            if (count <= 0) throw new IOException("VNC server offered no authentication methods.");
+            byte[] types = new byte[count];
+            input.readFully(types);
+            boolean noneAuth = false;
+            for (byte type : types) if ((type & 0xFF) == 1) noneAuth = true;
+            if (!noneAuth) throw new IOException("VNC must allow unauthenticated localhost connections for PocketDroid.");
+            output.writeByte(1);
+            output.flush();
+            if (input.readInt() != 0) throw new IOException("VNC authentication failed.");
+
+            output.writeByte(1); // Shared session.
+            output.flush();
+            width = input.readUnsignedShort();
+            height = input.readUnsignedShort();
+            byte[] serverPixelFormat = new byte[16];
+            input.readFully(serverPixelFormat);
+            long nameLength = Integer.toUnsignedLong(input.readInt());
+            if (nameLength > 65536) throw new IOException("VNC desktop name is unexpectedly large.");
+            skipFully(input, (int) nameLength);
+            if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+                throw new IOException("Invalid VNC framebuffer dimensions: " + width + "x" + height);
+            }
+            framebuffer = new int[width * height];
+
+            // Request little-endian 32-bit true colour: byte order B, G, R, unused.
+            output.writeByte(0);
+            output.write(new byte[3]);
+            output.writeByte(32);
+            output.writeByte(24);
+            output.writeByte(0);
+            output.writeByte(1);
+            output.writeShort(255);
+            output.writeShort(255);
+            output.writeShort(255);
+            output.writeByte(16);
+            output.writeByte(8);
+            output.writeByte(0);
+            output.write(new byte[3]);
+
+            // Raw rectangles plus DesktopSize updates. No compression/decompression libraries needed.
+            output.writeByte(2);
+            output.writeByte(0);
+            output.writeShort(2);
+            output.writeInt(0);
+            output.writeInt(-223);
+            requestFrame(false);
+            output.flush();
+        }
+
+        void readLoop() throws IOException {
+            while (running && !socket.isClosed()) {
+                int message = input.readUnsignedByte();
+                switch (message) {
+                    case 0 -> readFramebufferUpdate();
+                    case 1 -> {
+                        input.readUnsignedByte(); // padding
+                        input.readUnsignedShort(); // first colour
+                        int colours = input.readUnsignedShort();
+                        skipFully(input, colours * 6);
+                    }
+                    case 2 -> { /* Bell. */ }
+                    case 3 -> {
+                        skipFully(input, 3);
+                        long length = Integer.toUnsignedLong(input.readInt());
+                        if (length > 1_048_576) throw new IOException("VNC clipboard payload too large.");
+                        skipFully(input, (int) length);
+                    }
+                    default -> throw new IOException("Unsupported VNC server message " + message);
+                }
+            }
+        }
+
+        private void readFramebufferUpdate() throws IOException {
+            input.readUnsignedByte();
+            int rectangles = input.readUnsignedShort();
+            boolean changed = false;
+            for (int r = 0; r < rectangles; r++) {
+                int x = input.readUnsignedShort();
+                int y = input.readUnsignedShort();
+                int rectWidth = input.readUnsignedShort();
+                int rectHeight = input.readUnsignedShort();
+                int encoding = input.readInt();
+                if (encoding == 0) {
+                    if ((long) rectWidth * rectHeight > 16_777_216L) throw new IOException("VNC frame is too large.");
+                    byte[] raw = new byte[rectWidth * rectHeight * 4];
+                    input.readFully(raw);
+                    for (int row = 0, index = 0; row < rectHeight; row++) {
+                        int targetY = y + row;
+                        if (targetY < 0 || targetY >= height) continue;
+                        for (int col = 0; col < rectWidth; col++, index += 4) {
+                            int targetX = x + col;
+                            if (targetX < 0 || targetX >= width) continue;
+                            int blue = raw[index] & 0xFF;
+                            int green = raw[index + 1] & 0xFF;
+                            int red = raw[index + 2] & 0xFF;
+                            framebuffer[targetY * width + targetX] = 0xFF000000 | (red << 16) | (green << 8) | blue;
+                        }
+                    }
+                    changed = true;
+                } else if (encoding == -223) {
+                    if (rectWidth <= 0 || rectHeight <= 0 || rectWidth > 4096 || rectHeight > 4096) {
+                        throw new IOException("Invalid resized framebuffer.");
+                    }
+                    width = rectWidth;
+                    height = rectHeight;
+                    framebuffer = new int[width * height];
+                    changed = true;
+                } else {
+                    throw new IOException("Unsupported VNC rectangle encoding " + encoding + ". QEMU must send raw frames.");
+                }
+            }
+            if (changed) FRAME.set(new Frame(width, height, Arrays.copyOf(framebuffer, framebuffer.length), System.nanoTime()));
+            requestFrame(true);
+            output.flush();
+        }
+
+        private void requestFrame(boolean incremental) throws IOException {
+            output.writeByte(3);
+            output.writeByte(incremental ? 1 : 0);
+            output.writeShort(0);
+            output.writeShort(0);
+            output.writeShort(width);
+            output.writeShort(height);
+        }
+
+        synchronized void click(int x, int y) {
+            try {
+                output.writeByte(5);
+                output.writeByte(1);
+                output.writeShort(x);
+                output.writeShort(y);
+                output.flush();
+                output.writeByte(5);
+                output.writeByte(0);
+                output.writeShort(x);
+                output.writeShort(y);
+                output.flush();
+            } catch (IOException ignored) {
+                // The viewer reports a disconnect in its status text.
+            }
+        }
+
+        synchronized void keyTap(int keysym) {
+            try {
+                output.writeByte(4);
+                output.writeByte(1);
+                output.writeShort(0);
+                output.writeInt(keysym);
+                output.flush();
+                output.writeByte(4);
+                output.writeByte(0);
+                output.writeShort(0);
+                output.writeInt(keysym);
+                output.flush();
+            } catch (IOException ignored) {
+                // The viewer reports a disconnect in its status text.
+            }
+        }
+
+        @Override
+        public void close() {
+            running = false;
+            if (socket != null) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // Already disconnected.
+                }
+            }
+        }
+
+        private static void skipFully(DataInputStream input, int bytes) throws IOException {
+            int remaining = bytes;
+            while (remaining > 0) {
+                int skipped = input.skipBytes(remaining);
+                if (skipped <= 0) {
+                    if (input.read() < 0) throw new IOException("Unexpected end of VNC stream.");
+                    skipped = 1;
+                }
+                remaining -= skipped;
+            }
+        }
+    }
+}

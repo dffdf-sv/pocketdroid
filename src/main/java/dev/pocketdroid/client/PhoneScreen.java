@@ -4,6 +4,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -21,7 +23,7 @@ import java.util.Locale;
 
 /** A phone-shaped Android launcher and app shell rendered inside Minecraft. */
 public final class PhoneScreen extends Screen {
-    public enum Page { HOME, CLOCK, MAPS, CALCULATOR, CONTACTS, SETTINGS, ANDROID, DISCORD, FACETIME }
+    public enum Page { MIRROR, HOME, CLOCK, MAPS, CALCULATOR, CONTACTS, SETTINGS, ANDROID, DISCORD, FACETIME }
 
     private static final int BASE_WIDTH = 340;
     private static final int BASE_HEIGHT = 640;
@@ -43,7 +45,7 @@ public final class PhoneScreen extends Screen {
     private int phoneTop;
 
     public PhoneScreen() {
-        this(Page.HOME);
+        this(Page.MIRROR);
     }
 
     public PhoneScreen(Page page) {
@@ -87,7 +89,14 @@ public final class PhoneScreen extends Screen {
         circle(graphics, 188, 17, 4, 0xFF182C42);
         circle(graphics, 188, 17, 2, 0xFF315C79);
 
-        if (page == Page.HOME) {
+        if (page == Page.MIRROR) {
+            graphics.fill(10, 10, 330, 630, DARK);
+            renderMirror(graphics);
+            // Front camera island sits above the mirrored Android pixels.
+            roundRect(graphics, 143, 9, 54, 17, 9, 0xFF050609);
+            circle(graphics, 188, 17, 4, 0xFF182C42);
+            circle(graphics, 188, 17, 2, 0xFF315C79);
+        } else if (page == Page.HOME) {
             drawWallpaper(graphics);
             drawStatusBar(graphics, true);
             renderHome(graphics);
@@ -96,7 +105,7 @@ public final class PhoneScreen extends Screen {
             drawStatusBar(graphics, false);
             renderApp(graphics);
         }
-        drawGestureBar(graphics);
+        if (page != Page.MIRROR) drawGestureBar(graphics);
         graphics.pose().popMatrix();
         super.render(graphics, mouseX, mouseY, partialTick);
     }
@@ -158,9 +167,35 @@ public final class PhoneScreen extends Screen {
         g.drawCenteredString(this.font, "PocketDroid", 170, 597, 0xDDEAF0FF);
     }
 
+    private void renderMirror(GuiGraphics g) {
+        PocketDroidEngine.Frame frame = PocketDroidEngine.latestFrame();
+        Identifier texture = PocketDroidEngine.updateTexture();
+        if (frame != null && texture != null) {
+            // This is the actual Android framebuffer, not a Minecraft-drawn phone mock-up.
+            g.blit(RenderPipelines.GUI_TEXTURED, texture, 14, 30, 0.0F, 0.0F,
+                    312, 580, frame.width(), frame.height());
+            return;
+        }
+
+        roundRect(g, 22, 102, 296, 150, 22, 0xFF202B3B);
+        g.drawCenteredString(this.font, "POCKETDROID ENGINE", 170, 127, WHITE);
+        g.drawCenteredString(this.font, "Background Android VM", 170, 151, 0xFFBFD5F4);
+        g.drawCenteredString(this.font, "1,024 MB guest RAM", 170, 174, GREEN);
+        g.drawCenteredString(this.font, "Android is mirrored here only.", 170, 198, MUTED);
+        g.drawCenteredString(this.font, "No app is launched automatically.", 170, 216, MUTED);
+
+        drawButton(g, 22, 284, 296, 48, "Install Android from ISO", 0xFF347FC0);
+        drawButton(g, 22, 344, 296, 48, "Boot installed Android", 0xFF276E5C);
+        drawButton(g, 22, 404, 296, 44, "Stop background Android", 0xFF773C4C);
+        g.drawWordWrap(this.font, Component.literal(PocketDroidEngine.getStatus()), 30, 470, 280, MUTED);
+        g.drawWordWrap(this.font, Component.literal("Setup: install QEMU, then put an Android-x86 / Bliss OS x86_64 ISO at "
+                + PocketDroidEngine.paths().iso() + "."), 30, 526, 280, 0xFF8998B0);
+    }
+
     private void renderApp(GuiGraphics g) {
         drawBackControl(g);
         switch (page) {
+            case MIRROR -> renderMirror(g);
             case CLOCK -> renderClock(g);
             case MAPS -> renderMaps(g);
             case CALCULATOR -> renderCalculator(g);
@@ -191,6 +226,7 @@ public final class PhoneScreen extends Screen {
             case ANDROID -> "Android OS";
             case DISCORD -> "Discord";
             case FACETIME -> "FaceTime";
+            case MIRROR -> "Android Mirror";
             default -> "Home";
         };
     }
@@ -411,6 +447,18 @@ public final class PhoneScreen extends Screen {
         if (button != GLFW.GLFW_MOUSE_BUTTON_1 || !hit(mouseX, mouseY, 8, 8, 324, 624)) {
             return super.mouseClicked(event, doubleClick);
         }
+        if (page == Page.MIRROR) {
+            if (PocketDroidEngine.latestFrame() == null) {
+                if (hit(mouseX, mouseY, 22, 284, 296, 48)) statusMessage = PocketDroidEngine.startInstaller();
+                else if (hit(mouseX, mouseY, 22, 344, 296, 48)) statusMessage = PocketDroidEngine.startInstalledAndroid();
+                else if (hit(mouseX, mouseY, 22, 404, 296, 44)) statusMessage = PocketDroidEngine.stop();
+            } else if (hit(mouseX, mouseY, 14, 30, 312, 580)) {
+                int localX = (int) ((mouseX - phoneLeft) / uiScale) - 14;
+                int localY = (int) ((mouseY - phoneTop) / uiScale) - 30;
+                PocketDroidEngine.click(localX, localY);
+            }
+            return true;
+        }
         faceTimeInputFocused = false;
 
         if (page == Page.HOME) {
@@ -524,6 +572,22 @@ public final class PhoneScreen extends Screen {
         int keyCode = event.key();
         int scanCode = event.scancode();
         int modifiers = event.modifiers();
+        if (page == Page.MIRROR) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                Minecraft.getInstance().setScreen(null);
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_F12) {
+                statusMessage = PocketDroidEngine.stop();
+                return true;
+            }
+            int keysym = toVncKeysym(keyCode);
+            if (keysym != 0) PocketDroidEngine.key(keysym);
+            // CharacterEvent sends actual printable characters, preventing duplicate keystrokes.
+            if (keyCode >= GLFW.GLFW_KEY_A && keyCode <= GLFW.GLFW_KEY_Z) return true;
+            if (keyCode >= GLFW.GLFW_KEY_0 && keyCode <= GLFW.GLFW_KEY_9) return true;
+            return keysym != 0 || super.keyPressed(event);
+        }
         if (page == Page.FACETIME && faceTimeInputFocused) {
             if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
                 joinFaceTime();
@@ -557,12 +621,40 @@ public final class PhoneScreen extends Screen {
     @Override
     public boolean charTyped(CharacterEvent event) {
         int codePoint = event.codepoint();
+        if (page == Page.MIRROR && Character.isValidCodePoint(codePoint) && !Character.isISOControl(codePoint)) {
+            int keysym = codePoint <= 0xFF ? codePoint : (0x01000000 | codePoint);
+            PocketDroidEngine.key(keysym);
+            return true;
+        }
         if (page == Page.FACETIME && faceTimeInputFocused && Character.isValidCodePoint(codePoint)
                 && !Character.isISOControl(codePoint) && faceTimeLink.length() < 512) {
             faceTimeLink += new String(Character.toChars(codePoint));
             return true;
         }
         return super.charTyped(event);
+    }
+
+    private static int toVncKeysym(int key) {
+        return switch (key) {
+            case GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> 0xFF0D;
+            case GLFW.GLFW_KEY_BACKSPACE -> 0xFF08;
+            case GLFW.GLFW_KEY_TAB -> 0xFF09;
+            case GLFW.GLFW_KEY_ESCAPE -> 0xFF1B;
+            case GLFW.GLFW_KEY_DELETE -> 0xFFFF;
+            case GLFW.GLFW_KEY_HOME -> 0xFF50;
+            case GLFW.GLFW_KEY_END -> 0xFF57;
+            case GLFW.GLFW_KEY_LEFT -> 0xFF51;
+            case GLFW.GLFW_KEY_UP -> 0xFF52;
+            case GLFW.GLFW_KEY_RIGHT -> 0xFF53;
+            case GLFW.GLFW_KEY_DOWN -> 0xFF54;
+            case GLFW.GLFW_KEY_LEFT_SHIFT, GLFW.GLFW_KEY_RIGHT_SHIFT -> 0xFFE1;
+            case GLFW.GLFW_KEY_LEFT_CONTROL, GLFW.GLFW_KEY_RIGHT_CONTROL -> 0xFFE3;
+            case GLFW.GLFW_KEY_LEFT_ALT, GLFW.GLFW_KEY_RIGHT_ALT -> 0xFFE9;
+            default -> {
+                if (key >= GLFW.GLFW_KEY_F1 && key <= GLFW.GLFW_KEY_F12) yield 0xFFBE + key - GLFW.GLFW_KEY_F1;
+                yield 0;
+            }
+        };
     }
 
     private static final class ExpressionParser {
