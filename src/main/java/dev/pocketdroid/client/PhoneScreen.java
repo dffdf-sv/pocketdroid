@@ -43,6 +43,10 @@ public final class PhoneScreen extends Screen {
     private float uiScale = 1.0F;
     private int phoneLeft;
     private int phoneTop;
+    private int mirrorRenderLeft = 14;
+    private int mirrorRenderTop = 30;
+    private int mirrorRenderWidth = 312;
+    private int mirrorRenderHeight = 580;
 
     public PhoneScreen() {
         this(Page.MIRROR);
@@ -61,10 +65,12 @@ public final class PhoneScreen extends Screen {
     @Override
     protected void init() {
         super.init();
-        uiScale = Math.min(1.0F, Math.min((this.width - 28.0F) / BASE_WIDTH, (this.height - 24.0F) / BASE_HEIGHT));
-        uiScale = Math.max(0.55F, uiScale);
-        phoneLeft = (this.width - Math.round(BASE_WIDTH * uiScale)) / 2;
-        phoneTop = (this.height - Math.round(BASE_HEIGHT * uiScale)) / 2;
+        // Fit the whole handset to the current Minecraft GUI viewport. The scale is
+        // allowed to grow on large displays and shrink below 0.55 on small windows.
+        uiScale = Math.min((this.width - 32.0F) / 355.0F, (this.height - 32.0F) / 640.0F);
+        uiScale = Math.max(0.10F, uiScale);
+        phoneLeft = Math.round((this.width - 355.0F * uiScale) / 2.0F + 5.0F * uiScale);
+        phoneTop = Math.round((this.height - 640.0F * uiScale) / 2.0F);
     }
 
     private void go(Page target) {
@@ -171,11 +177,18 @@ public final class PhoneScreen extends Screen {
         PocketDroidEngine.Frame frame = PocketDroidEngine.latestFrame();
         Identifier texture = PocketDroidEngine.updateTexture();
         if (frame != null && texture != null) {
-            // This is the actual Android framebuffer, not a Minecraft-drawn phone mock-up.
-            g.blit(RenderPipelines.GUI_TEXTURED, texture, 14, 30, 0.0F, 0.0F,
-                    312, 580, frame.width(), frame.height());
+            // Preserve the guest's real aspect ratio. Letterbox rather than stretch
+            // the Android framebuffer to fit the handset on unusual display sizes.
+            updateMirrorBounds(frame);
+            g.fill(14, 30, 326, 610, 0xFF000000);
+            g.blit(RenderPipelines.GUI_TEXTURED, texture, mirrorRenderLeft, mirrorRenderTop, 0.0F, 0.0F,
+                    mirrorRenderWidth, mirrorRenderHeight, frame.width(), frame.height());
             return;
         }
+        mirrorRenderLeft = 14;
+        mirrorRenderTop = 30;
+        mirrorRenderWidth = 312;
+        mirrorRenderHeight = 580;
 
         roundRect(g, 22, 102, 296, 150, 22, 0xFF202B3B);
         g.drawCenteredString(this.font, "POCKETDROID ENGINE", 170, 127, WHITE);
@@ -190,6 +203,22 @@ public final class PhoneScreen extends Screen {
         g.drawWordWrap(this.font, Component.literal(PocketDroidEngine.getStatus()), 30, 470, 280, MUTED);
         g.drawWordWrap(this.font, Component.literal("Setup: install QEMU, then put an Android-x86 / Bliss OS x86_64 ISO at "
                 + PocketDroidEngine.paths().iso() + "."), 30, 526, 280, 0xFF8998B0);
+    }
+
+
+    private void updateMirrorBounds(PocketDroidEngine.Frame frame) {
+        if (frame == null || frame.width() <= 0 || frame.height() <= 0) {
+            mirrorRenderLeft = 14;
+            mirrorRenderTop = 30;
+            mirrorRenderWidth = 312;
+            mirrorRenderHeight = 580;
+            return;
+        }
+        float fit = Math.min(312.0F / frame.width(), 580.0F / frame.height());
+        mirrorRenderWidth = Math.max(1, Math.round(frame.width() * fit));
+        mirrorRenderHeight = Math.max(1, Math.round(frame.height() * fit));
+        mirrorRenderLeft = 14 + (312 - mirrorRenderWidth) / 2;
+        mirrorRenderTop = 30 + (580 - mirrorRenderHeight) / 2;
     }
 
     private void renderApp(GuiGraphics g) {
@@ -448,14 +477,21 @@ public final class PhoneScreen extends Screen {
             return super.mouseClicked(event, doubleClick);
         }
         if (page == Page.MIRROR) {
-            if (PocketDroidEngine.latestFrame() == null) {
+            PocketDroidEngine.Frame frame = PocketDroidEngine.latestFrame();
+            if (frame == null) {
                 if (hit(mouseX, mouseY, 22, 284, 296, 48)) statusMessage = PocketDroidEngine.startInstaller();
                 else if (hit(mouseX, mouseY, 22, 344, 296, 48)) statusMessage = PocketDroidEngine.startInstalledAndroid();
                 else if (hit(mouseX, mouseY, 22, 404, 296, 44)) statusMessage = PocketDroidEngine.stop();
-            } else if (hit(mouseX, mouseY, 14, 30, 312, 580)) {
-                int localX = (int) ((mouseX - phoneLeft) / uiScale) - 14;
-                int localY = (int) ((mouseY - phoneTop) / uiScale) - 30;
-                PocketDroidEngine.click(localX, localY);
+            } else {
+                updateMirrorBounds(frame);
+                if (hit(mouseX, mouseY, mirrorRenderLeft, mirrorRenderTop,
+                        mirrorRenderWidth, mirrorRenderHeight)) {
+                    int localX = (int) ((mouseX - phoneLeft) / uiScale);
+                    int localY = (int) ((mouseY - phoneTop) / uiScale);
+                    int touchX = (localX - mirrorRenderLeft) * 312 / mirrorRenderWidth;
+                    int touchY = (localY - mirrorRenderTop) * 580 / mirrorRenderHeight;
+                    PocketDroidEngine.click(touchX, touchY);
+                }
             }
             return true;
         }

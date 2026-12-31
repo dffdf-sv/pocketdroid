@@ -240,6 +240,7 @@ public final class PocketDroidEngine {
                 dynamicTexture = null;
             }
             dynamicTexture = new DynamicTexture(() -> "PocketDroid Android mirror", image);
+            dynamicTexture.setFilter(false, false);
             Minecraft.getInstance().getTextureManager().register(MIRROR_TEXTURE, dynamicTexture);
             textureWidth = frame.width();
             textureHeight = frame.height();

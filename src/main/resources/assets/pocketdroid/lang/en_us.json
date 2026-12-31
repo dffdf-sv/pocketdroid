@@ -1,4 +1,5 @@
 {
   "item.pocketdroid.android_phone": "PocketDroid Phone",
-  "item.pocketdroid.android_phone.desc": "Right-click to open your Android-style phone"
+  "item.pocketdroid.android_phone.desc": "Press P to open your phone",
+  "key.pocketdroid.open_phone": "Open PocketDroid phone"
 }

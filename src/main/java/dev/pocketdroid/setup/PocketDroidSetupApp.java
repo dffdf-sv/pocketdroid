@@ -32,6 +32,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.security.MessageDigest;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +40,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
@@ -52,6 +54,12 @@ import java.util.function.Consumer;
 public final class PocketDroidSetupApp {
     private static final String VERSION = "1.3.1";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
+    private static final String QEMU_INSTALLER_URL =
+            "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
+    // SHA-512 published alongside the official Windows installer.
+    private static final String QEMU_INSTALLER_SHA512 =
+            "ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8";
+    private static final long MIN_QEMU_INSTALLER_BYTES = 100L * 1024L * 1024L;
     private static final String ANDROID_X86_URL = "https://sourceforge.net/projects/android-x86/files/";
     private static final String BLISS_URL = "https://blissos.org/download.html";
     private static final long MIN_ISO_BYTES = 100L * 1024L * 1024L;
@@ -412,32 +420,18 @@ public final class PocketDroidSetupApp {
             showInfo("QEMU is already installed and qemu-img was found.");
             return;
         }
-        runTask("Installing QEMU with Windows Package Manager…", () -> {
-            Path winget = findOnPath("winget.exe");
-            if (winget == null) winget = findOnPath("winget");
-            if (winget == null) throw new IOException("winget was not found. Install Microsoft's App Installer, then reopen PocketDroid Setup.");
-            runCommand(List.of(winget.toString(), "install", "-e", "--id", WINGET_QEMU_ID, "--silent",
-                    "--accept-package-agreements", "--accept-source-agreements"), Duration.ofMinutes(10), this::appendLog);
-            Path installed = findQemu();
-            if (installed == null) throw new IOException("winget completed, but qemu-system-x86_64 was not found. Restart this app and use Detect QEMU again.");
-            if (findQemuImg(installed) == null) throw new IOException("qemu-img was not found beside QEMU. Install the QEMU tools component.");
-            return "QEMU installed: " + installed;
+        runTask("Installing QEMU…", () -> {
+            Path installed = installQemuAutomatically();
+            return "QEMU installed and ready: " + installed;
         });
     }
 
     private void prepareVm() {
         runTask("Preparing the Android VM…", () -> {
             Path qemu = findQemu();
-            if (qemu == null) {
-                Path winget = findOnPath("winget.exe");
-                if (winget == null) winget = findOnPath("winget");
-                if (winget == null) throw new IOException("QEMU is missing and winget was not found. Install Microsoft's App Installer, then retry.");
-                appendLog("QEMU was not found. Installing it automatically with winget…");
-                runCommand(List.of(winget.toString(), "install", "-e", "--id", WINGET_QEMU_ID, "--silent",
-                        "--accept-package-agreements", "--accept-source-agreements"), Duration.ofMinutes(10), this::appendLog);
-                qemu = findQemu();
+            if (qemu == null || findQemuImg(qemu) == null) {
+                qemu = installQemuAutomatically();
             }
-            if (qemu == null) throw new IOException("QEMU installation finished but qemu-system-x86_64 was not detected. Restart this app and retry.");
             Path qemuImg = findQemuImg(qemu);
             if (qemuImg == null) throw new IOException("qemu-img was not found beside QEMU.");
             String rawIso = isoField.getText().trim();
@@ -574,6 +568,134 @@ public final class PocketDroidSetupApp {
         return Path.of(System.getProperty("user.home", "."), ".pocketdroid");
     }
 
+
+    private Path installQemuAutomatically() throws Exception {
+        Path winget = findWinget();
+        if (winget != null) {
+            appendLog("Trying QEMU installation through winget at " + winget + "…");
+            try {
+                runCommand(List.of(winget.toString(), "install", "-e", "--id", WINGET_QEMU_ID, "--silent",
+                        "--accept-package-agreements", "--accept-source-agreements"),
+                        Duration.ofMinutes(15), this::appendLog);
+                Path installed = findQemu();
+                if (installed != null && findQemuImg(installed) != null) return installed;
+                appendLog("winget finished, but QEMU tools were not detected. Switching to the verified installer…");
+            } catch (Exception exception) {
+                appendLog("winget was unavailable or failed: " + safeMessage(exception));
+                appendLog("Switching to the verified official QEMU installer…");
+            }
+        } else {
+            appendLog("winget is not installed. App Installer is not required; using the official QEMU installer instead.");
+        }
+
+        Path installer = defaultDataFolder().resolve("downloads").resolve("qemu-w64-setup-20261218.exe");
+        if (!hasValidQemuInstaller(installer)) {
+            Files.deleteIfExists(installer);
+            downloadQemuInstaller(installer);
+        } else {
+            appendLog("A previously downloaded QEMU installer passed its SHA-512 check.");
+        }
+
+        appendLog("Launching the verified QEMU installer silently…");
+        runCommand(List.of(installer.toString(), "/S"), Duration.ofMinutes(15), this::appendLog);
+
+        Path installed = findQemu();
+        for (int attempt = 0; installed == null && attempt < 15; attempt++) {
+            Thread.sleep(1000);
+            installed = findQemu();
+        }
+        if (installed == null) {
+            throw new IOException("The QEMU installer finished, but qemu-system-x86_64.exe was not found. Restart Setup and use Detect QEMU.");
+        }
+        if (findQemuImg(installed) == null) {
+            throw new IOException("QEMU was found at " + installed + " but qemu-img.exe is missing. Reinstall QEMU with its tools included.");
+        }
+        return installed;
+    }
+
+    private void downloadQemuInstaller(Path destination) throws Exception {
+        Files.createDirectories(destination.getParent());
+        long free = Files.getFileStore(destination.getParent()).getUsableSpace();
+        if (free < 350L * 1024L * 1024L) {
+            throw new IOException("At least 350 MB of free space is needed to download the QEMU installer.");
+        }
+
+        Path partial = destination.resolveSibling(destination.getFileName() + ".part");
+        Files.deleteIfExists(partial);
+        HttpURLConnection connection = (HttpURLConnection) URI.create(QEMU_INSTALLER_URL).toURL().openConnection();
+        connection.setConnectTimeout(20000);
+        connection.setReadTimeout(60000);
+        connection.setInstanceFollowRedirects(true);
+        connection.setRequestProperty("User-Agent", "PocketDroid-Setup/" + VERSION);
+        try {
+            int response = connection.getResponseCode();
+            if (response < 200 || response >= 300) {
+                throw new IOException("QEMU download server returned HTTP " + response);
+            }
+            if (!"https".equalsIgnoreCase(connection.getURL().getProtocol())) {
+                throw new IOException("QEMU installer download redirected away from HTTPS.");
+            }
+            long total = connection.getContentLengthLong();
+            if (total > 0 && total < MIN_QEMU_INSTALLER_BYTES) {
+                throw new IOException("The QEMU download response is too small to be the Windows installer.");
+            }
+
+            long downloaded = 0;
+            try (InputStream input = connection.getInputStream();
+                 var output = Files.newOutputStream(partial, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                byte[] buffer = new byte[1024 * 1024];
+                int count;
+                long lastUpdate = 0;
+                while ((count = input.read(buffer)) >= 0) {
+                    if (count == 0) continue;
+                    output.write(buffer, 0, count);
+                    downloaded += count;
+                    if (System.nanoTime() - lastUpdate > 250_000_000L) {
+                        long current = downloaded;
+                        long length = total;
+                        SwingUtilities.invokeLater(() -> {
+                            if (length > 0) {
+                                progress.setIndeterminate(false);
+                                progress.setValue((int) Math.min(100, current * 100 / length));
+                            } else {
+                                progress.setIndeterminate(true);
+                            }
+                            status.setText("Downloading QEMU: " + formatBytes(current)
+                                    + (length > 0 ? " / " + formatBytes(length) : ""));
+                        });
+                        lastUpdate = System.nanoTime();
+                    }
+                }
+            }
+            if (downloaded < MIN_QEMU_INSTALLER_BYTES) {
+                throw new IOException("The downloaded QEMU installer is incomplete ("
+                        + formatBytes(downloaded) + ").");
+            }
+            if (!hasValidQemuInstaller(partial)) {
+                throw new IOException("The QEMU installer failed its SHA-512 integrity check. The file will not be run.");
+            }
+            Files.move(partial, destination, StandardCopyOption.REPLACE_EXISTING);
+            appendLog("Downloaded and verified QEMU Windows installer (" + formatBytes(downloaded) + ").");
+        } finally {
+            connection.disconnect();
+            Files.deleteIfExists(partial);
+        }
+    }
+
+    private static boolean hasValidQemuInstaller(Path installer) throws Exception {
+        if (!Files.isRegularFile(installer) || Files.size(installer) < MIN_QEMU_INSTALLER_BYTES) return false;
+        MessageDigest digest = MessageDigest.getInstance("SHA-512");
+        try (InputStream input = Files.newInputStream(installer)) {
+            byte[] buffer = new byte[1024 * 1024];
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                if (count > 0) digest.update(buffer, 0, count);
+            }
+        }
+        String actual = HexFormat.of().formatHex(digest.digest());
+        return QEMU_INSTALLER_SHA512.equalsIgnoreCase(actual);
+    }
+
     private static Path findQemu() {
         String configured = System.getenv("POCKETDROID_QEMU");
         if (configured != null && !configured.isBlank()) {
@@ -586,8 +708,27 @@ public final class PocketDroidSetupApp {
         candidates.add(Path.of("C:/Program Files/QEMU/qemu-system-x86_64.exe"));
         if (programFiles != null) candidates.add(Path.of(programFiles, "qemu", "qemu-system-x86_64.exe"));
         candidates.add(Path.of(System.getProperty("user.home", "."), "scoop/apps/qemu/current/qemu-system-x86_64.exe"));
+        candidates.add(Path.of(System.getProperty("user.home", "."), "AppData/Local/Programs/QEMU/qemu-system-x86_64.exe"));
         for (Path candidate : candidates) if (Files.isRegularFile(candidate)) return candidate;
         return findOnPath("qemu-system-x86_64.exe");
+    }
+
+    private static Path findWinget() {
+        Path candidate = findOnPath("winget.exe");
+        if (candidate == null) candidate = findOnPath("winget");
+        if (candidate != null) return candidate;
+
+        List<Path> candidates = new ArrayList<>();
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.isBlank()) {
+            candidates.add(Path.of(localAppData, "Microsoft", "WindowsApps", "winget.exe"));
+        }
+        candidates.add(Path.of(System.getProperty("user.home", "."), "AppData", "Local",
+                "Microsoft", "WindowsApps", "winget.exe"));
+        for (Path path : candidates) {
+            if (Files.isRegularFile(path)) return path;
+        }
+        return null;
     }
 
     private static Path findQemuImg(Path qemu) {
