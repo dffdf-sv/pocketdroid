@@ -468,6 +468,14 @@ public final class PocketDroidEngine {
         private volatile boolean running;
         private int width;
         private int height;
+        private int bytesPerPixel;
+        private boolean bigEndianPixels;
+        private int redMax;
+        private int greenMax;
+        private int blueMax;
+        private int redShift;
+        private int greenShift;
+        private int blueShift;
         private int[] framebuffer;
 
         void connect(String host, int port) throws IOException {
@@ -506,6 +514,7 @@ public final class PocketDroidEngine {
             height = input.readUnsignedShort();
             byte[] serverPixelFormat = new byte[16];
             input.readFully(serverPixelFormat);
+            configurePixelFormat(serverPixelFormat);
             long nameLength = Integer.toUnsignedLong(input.readInt());
             if (nameLength > 65536) throw new IOException("VNC desktop name is unexpectedly large.");
             skipFully(input, (int) nameLength);
@@ -514,20 +523,8 @@ public final class PocketDroidEngine {
             }
             framebuffer = new int[width * height];
 
-            // Request little-endian 32-bit true colour: byte order B, G, R, unused.
-            output.writeByte(0);
-            output.write(new byte[3]);
-            output.writeByte(32);
-            output.writeByte(24);
-            output.writeByte(0);
-            output.writeByte(1);
-            output.writeShort(255);
-            output.writeShort(255);
-            output.writeShort(255);
-            output.writeByte(16);
-            output.writeByte(8);
-            output.writeByte(0);
-            output.write(new byte[3]);
+            // Keep the server's advertised pixel format and decode it explicitly.
+            // This avoids assuming byte order or channel shifts that may differ by QEMU build.
 
             // Raw rectangles plus DesktopSize updates. No compression/decompression libraries needed.
             output.writeByte(2);
@@ -562,6 +559,54 @@ public final class PocketDroidEngine {
             }
         }
 
+        private void configurePixelFormat(byte[] format) throws IOException {
+            int bitsPerPixel = format[0] & 0xFF;
+            int depth = format[1] & 0xFF;
+            bigEndianPixels = format[2] != 0;
+            boolean trueColour = format[3] != 0;
+            redMax = unsignedShort(format, 4);
+            greenMax = unsignedShort(format, 6);
+            blueMax = unsignedShort(format, 8);
+            redShift = format[10] & 0xFF;
+            greenShift = format[11] & 0xFF;
+            blueShift = format[12] & 0xFF;
+
+            if (!trueColour || (bitsPerPixel != 8 && bitsPerPixel != 16 && bitsPerPixel != 32)
+                    || depth <= 0 || depth > bitsPerPixel
+                    || redMax <= 0 || greenMax <= 0 || blueMax <= 0
+                    || redShift + Integer.SIZE < redShift
+                    || greenShift + Integer.SIZE < greenShift
+                    || blueShift + Integer.SIZE < blueShift
+                    || redShift + 16 > bitsPerPixel || greenShift + 16 > bitsPerPixel
+                    || blueShift + 16 > bitsPerPixel) {
+                throw new IOException("Unsupported QEMU VNC pixel format: " + bitsPerPixel
+                        + " bpp, " + depth + " depth.");
+            }
+            bytesPerPixel = bitsPerPixel / 8;
+        }
+
+        private static int unsignedShort(byte[] bytes, int offset) {
+            return ((bytes[offset] & 0xFF) << 8) | (bytes[offset + 1] & 0xFF);
+        }
+
+        private int decodeArgb(byte[] bytes, int offset) {
+            long pixel = 0L;
+            if (bigEndianPixels) {
+                for (int i = 0; i < bytesPerPixel; i++) {
+                    pixel = (pixel << 8) | (bytes[offset + i] & 0xFFL);
+                }
+            } else {
+                for (int i = 0; i < bytesPerPixel; i++) {
+                    pixel |= (bytes[offset + i] & 0xFFL) << (8 * i);
+                }
+            }
+
+            int red = (int) (((pixel >>> redShift) & redMax) * 255L / redMax);
+            int green = (int) (((pixel >>> greenShift) & greenMax) * 255L / greenMax);
+            int blue = (int) (((pixel >>> blueShift) & blueMax) * 255L / blueMax);
+            return 0xFF000000 | (red << 16) | (green << 8) | blue;
+        }
+
         private void readFramebufferUpdate() throws IOException {
             input.readUnsignedByte();
             int rectangles = input.readUnsignedShort();
@@ -574,18 +619,15 @@ public final class PocketDroidEngine {
                 int encoding = input.readInt();
                 if (encoding == 0) {
                     if ((long) rectWidth * rectHeight > 16_777_216L) throw new IOException("VNC frame is too large.");
-                    byte[] raw = new byte[rectWidth * rectHeight * 4];
+                    byte[] raw = new byte[Math.multiplyExact(Math.multiplyExact(rectWidth, rectHeight), bytesPerPixel)];
                     input.readFully(raw);
-                    for (int row = 0, index = 0; row < rectHeight; row++) {
+                    for (int row = 0, offset = 0; row < rectHeight; row++) {
                         int targetY = y + row;
-                        if (targetY < 0 || targetY >= height) continue;
-                        for (int col = 0; col < rectWidth; col++, index += 4) {
+                        for (int col = 0; col < rectWidth; col++, offset += bytesPerPixel) {
+                            if (targetY < 0 || targetY >= height) continue;
                             int targetX = x + col;
                             if (targetX < 0 || targetX >= width) continue;
-                            int blue = raw[index] & 0xFF;
-                            int green = raw[index + 1] & 0xFF;
-                            int red = raw[index + 2] & 0xFF;
-                            framebuffer[targetY * width + targetX] = 0xFF000000 | (red << 16) | (green << 8) | blue;
+                            framebuffer[targetY * width + targetX] = decodeArgb(raw, offset);
                         }
                     }
                     changed = true;
