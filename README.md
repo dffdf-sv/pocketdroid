@@ -52,6 +52,7 @@ The 1,024 MB setting limits configured Android guest RAM. QEMU and Windows use a
 PocketDroid includes a lightweight VM supervisor and VNC/RFB mirror implementation. It manages a QEMU Android guest, stores its virtual disk outside Minecraft worlds, and draws the guest framebuffer directly into the Minecraft handset. It does not open a separate emulator window and does not automatically launch an app: after setup, the mirrored device stays on its Android launcher/home screen.
 
 The engine configures:
+- A portrait 480×854 virtual monitor advertised through QEMU VGA EDID, allowing Android to select a native portrait mode.
 - 1,024 MB guest RAM.
 - Two virtual CPU cores.
 - Headless QEMU display, exposed only to localhost through VNC.
@@ -67,7 +68,7 @@ This is a custom PocketDroid management/capture/render engine built over QEMU, n
 3. Select an Android x86_64 ISO (not a ZIP archive).
 4. Choose a data folder and the desired virtual disk limit. 64 GB is recommended.
 5. Click Prepare Android VM.
-6. Start Minecraft 1.21.11 with NeoForge 21.11.48 and PocketDroid 1.3.3.
+6. Start Minecraft 1.21.11 with NeoForge 21.11.48 and PocketDroid 1.3.4.
 7. Press P (default key; configurable in Options → Controls → Miscellaneous) to open the phone. Right-clicking the held phone remains an alternative. Open the Android page and select Install Android from ISO. Android then boots in the PocketDroid mirror inside Minecraft.
 8. Complete Android installation in the live mirrored screen, then shut down the guest from Android.
 9. On later launches choose Boot installed Android from the PocketDroid Android page. The VM runs inside this mod; it does not launch Android Studio or a separate emulator window. Installed apps and files remain on the background data disk.
@@ -76,7 +77,7 @@ The QEMU VNC and QMP endpoints bind to 127.0.0.1 only; they are not exposed to y
 
 ## Mirroring and interaction
 
-- The Minecraft handset shows the Android guest framebuffer from PocketDroid's own QEMU VM. The handset keeps its portrait aspect ratio, shrinks to fit small windows, and never enlarges beyond native UI size. The Android framebuffer is fitted without stretching or cropping.
+- The Minecraft handset shows the Android guest framebuffer from PocketDroid's own QEMU VM. QEMU advertises a 480×854 portrait display mode to Android. The handset keeps its portrait aspect ratio, shrinks to fit small windows, and never enlarges beyond native UI size. The Android framebuffer is fitted without stretching or cropping.
 - Mouse clicks and typed keyboard characters are forwarded to the guest using the local VNC connection. The captured texture uses a nearest-neighbour GPU sampler to keep pixels crisp instead of applying blur.
 - Android remains on its own launcher/home screen unless you open something yourself inside the mirrored screen.
 - Closing the Minecraft phone screen does not stop QEMU. Use F12 from the mirror view to stop it. PocketDroid sends an ACPI/QMP shutdown request first, then uses a forced stop only if the guest does not exit.
@@ -94,7 +95,7 @@ Install a 64-bit Java 21 JDK, then run:
 .\gradlew.bat clean build
 ~~~
 
-The mod JAR is in build/libs/pocketdroid-1.3.3.jar.
+The mod JAR is in build/libs/pocketdroid-1.3.4.jar.
 
 ## Build the setup app
 

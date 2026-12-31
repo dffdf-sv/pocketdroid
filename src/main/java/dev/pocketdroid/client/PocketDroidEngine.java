@@ -163,7 +163,7 @@ public final class PocketDroidEngine {
                     "-cpu", "qemu64",
                     "-smp", "2",
                     "-m", Integer.toString(GUEST_RAM_MB),
-                    "-vga", "std",
+                    "-device", "VGA,edid=on,xres=480,yres=854",
                     "-display", "vnc=127.0.0.1:1",
                     "-usb",
                     "-device", "usb-tablet",
