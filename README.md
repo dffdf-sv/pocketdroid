@@ -2,7 +2,7 @@
 
 # PocketDroid
 
-A NeoForge mod that adds a craftable phone and can launch the official Android Emulator installed on the local Minecraft client computer.
+A NeoForge mod that adds a modern, phone-shaped Android launcher to Minecraft and can start the official Android Emulator installed on the local Minecraft client computer.
 
 ## Target
 
@@ -13,52 +13,53 @@ A NeoForge mod that adds a craftable phone and can launch the official Android E
 
 ## Features
 
-- Craftable **Android Phone** item (glass pane, iron, redstone and copper).
-- Right-click launcher with a phone-style interface.
-- Clock app: real-world local clock and Minecraft world time/day.
-- Maps app: player coordinates, facing direction and dimension.
-- Calculator app: arithmetic, decimals, brackets, modulo, multiplication and division.
-- Contacts app: current player profile information.
-- Chat shortcut inside Contacts: opens Minecraft chat.
-- Settings page with mod/device information and Android SDK detection.
-- **Real Android app:** launches an installed Android Virtual Device (AVD) using the official Android SDK Emulator. Android runs as a genuine guest operating system in its own desktop window, so it can run actual Android APKs and apps. The mod does not bundle Android or an emulator image.
+- Craftable **Android Phone** item with a handheld phone texture. Right-click to open the phone UI.
+- Tall rounded handset frame, metallic side rails, camera cut-out, status indicators, wallpaper, app grid, dock and gesture navigation.
+- Clock app with local time and Minecraft world time.
+- Maps app with a compass-style view and live player coordinates.
+- Calculator with an on-screen keypad.
+- Contacts shortcut to Minecraft chat.
+- Settings page with Minecraft, NeoForge, Java and Android SDK information.
+- **Android Emulator:** starts a genuine Android Virtual Device through the official Android SDK. The Android OS runs in a separate desktop window, not inside the Minecraft screen.
+- **Discord:** opens the installed Discord Android app through ADB, or opens Discord Web in the Android browser. Your Discord account, DMs, servers and calls are handled by Discord itself; the mod does not store Discord passwords or tokens.
+- **FaceTime:** accepts a FaceTime invitation link and opens it in the Android browser. Android users can join an Apple-created FaceTime link, but cannot create a FaceTime link from Android. Use a current Chrome or Edge browser in the AVD.
 
 ## Build
 
-Install a 64-bit Java 21 JDK, then run the included launcher:
+Install a 64-bit Java 21 JDK, then run:
+    .\gradlew.bat clean build
 
-```powershell
-.\gradlew.bat build
-```
+On Linux/macOS, run ./gradlew clean build. The compiled mod will be in build/libs/.
 
-On Linux/macOS, run `./gradlew build`. The launcher downloads the pinned Gradle 9.2.1 distribution on its first run and verifies its SHA-256 checksum.
+For development, run .\gradlew.bat runClient on Windows or ./gradlew runClient on Linux/macOS.
 
-The compiled mod will be in `build/libs/`.
+## Android setup
 
-For development, run `.\gradlew.bat runClient` on Windows or `./gradlew runClient` on Linux/macOS.
+The Android SDK and Android Emulator must be installed on the same computer running the Minecraft client. This is client-side and does not run on a dedicated Minecraft server.
 
-## Real Android setup
+1. Install Android Studio.
+2. In Android Studio, install **Android Emulator** and **Android SDK Platform-Tools** from SDK Manager > SDK Tools.
+3. In Device Manager, create a phone AVD. A Google Play system image is recommended when you want to install Discord from Play Store.
+4. Launch Minecraft with PocketDroid, right-click the phone and open **Android**.
+5. Select **Start Android emulator**. Wait for Android to finish booting before using the Discord or FaceTime actions.
+6. Install Discord in the AVD, then use the Discord app button. Alternatively, open Discord Web in the AVD browser and sign in there.
 
-This feature requires the Android SDK and Android Emulator to be installed on the same computer running the Minecraft client. It does not run on the Minecraft dedicated server.
+PocketDroid checks ANDROID_SDK_ROOT and ANDROID_HOME, plus the standard SDK install folders. Optional JVM properties can select a non-default SDK or AVD:
 
-1. Install [Android Studio](https://developer.android.com/studio).
-2. In Android Studio, install **Android Emulator** from SDK Manager > SDK Tools.
-3. Open Device Manager and create a phone virtual device (AVD), then start Minecraft with this mod.
-4. Hold the phone item, open **Android OS**, and press **Start real Android**. The official Android emulator opens in its own desktop window.
+    -Dpocketdroid.androidSdk="C:\Android\Sdk"
+    -Dpocketdroid.androidAvd="Pixel_8_API_35"
 
-The mod checks `ANDROID_SDK_ROOT` and `ANDROID_HOME`, plus the standard SDK install folders. Optional JVM properties can select a non-default SDK or AVD:
+## FaceTime on Android
 
-```text
--Dpocketdroid.androidSdk="C:\Android\Sdk"
--Dpocketdroid.androidAvd="Pixel_8_API_35"
-```
-
-If several AVDs exist, the mod launches the first one reported by the Android SDK unless `pocketdroid.androidAvd` or `POCKETDROID_ANDROID_AVD` selects another. The Android display is a separate desktop window, not streamed into the Minecraft GUI. Embedding live Android video and touch input into the in-game screen would need an additional streaming/decoding layer.
+FaceTime is not a native Android app. An Apple user must create a FaceTime link and send it to you. Paste that link into the FaceTime page in PocketDroid, then choose **Join FaceTime call**. Android opens the invitation in the AVD browser; allow camera and microphone access when prompted and wait for the host to admit you. Apple documents this browser-based joining flow at https://support.apple.com/en-gb/109364.
 
 ## Install
 
-Copy the built `pocketdroid-1.1.1.jar` into the `mods` folder of a Minecraft 1.21.11 NeoForge installation.
+Copy pocketdroid-1.2.0.jar from build/libs/ into the mods folder of a Minecraft 1.21.11 NeoForge installation.
 
-## Notes
+## Privacy and limitations
 
-The emulator bridge and utility screens run on the Minecraft client; the phone item and recipe are registered on both client and dedicated server. The chat shortcut delegates to Minecraft's own chat screen. The Android guest OS, SDK and installed APKs remain on the player's computer and are not shipped with the mod.
+- Discord sign-in and messages stay inside Discord. PocketDroid does not ask for or save Discord credentials, user tokens or bot tokens.
+- FaceTime web calls require an invitation created by an Apple device and an Android browser with camera/microphone permissions.
+- The Android guest OS, SDK, AVD and installed APKs remain on the player's computer and are not shipped with the mod.
+- The Android emulator opens in a separate desktop window. The phone-shaped Minecraft screen is the launcher and control panel; it does not currently stream the live Android framebuffer into the Minecraft GUI.

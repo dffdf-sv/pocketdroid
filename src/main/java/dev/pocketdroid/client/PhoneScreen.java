@@ -2,33 +2,42 @@ package dev.pocketdroid.client;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import org.lwjgl.glfw.GLFW;
 
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
+/** A phone-shaped Android launcher and app shell rendered inside Minecraft. */
 public final class PhoneScreen extends Screen {
-    public enum Page { HOME, CLOCK, MAPS, CALCULATOR, CONTACTS, SETTINGS, ANDROID }
+    public enum Page { HOME, CLOCK, MAPS, CALCULATOR, CONTACTS, SETTINGS, ANDROID, DISCORD, FACETIME }
 
-    private static final int OUTER = 0xFF17191F;
-    private static final int SCREEN = 0xFF10151D;
-    private static final int ACCENT = 0xFF9BE15D;
-    private static final int TEXT = 0xFFF2F5F7;
-    private static final int MUTED = 0xFF9BA8B4;
+    private static final int BASE_WIDTH = 340;
+    private static final int BASE_HEIGHT = 640;
+    private static final int WHITE = 0xFFF7F8FC;
+    private static final int MUTED = 0xFFB8C0D5;
+    private static final int DARK = 0xFF11131B;
+    private static final int PANEL = 0xFF202432;
+    private static final int PURPLE = 0xFF5865F2;
+    private static final int GREEN = 0xFF21C58E;
 
     private final Page page;
-    private EditBox calculatorInput;
+    private String statusMessage = "";
+    private String faceTimeLink = "";
+    private String calculatorInput = "";
     private String calculatorResult = "";
-    private String androidStatus = "";
+    private boolean faceTimeInputFocused;
+    private float uiScale = 1.0F;
+    private int phoneLeft;
+    private int phoneTop;
 
     public PhoneScreen() {
         this(Page.HOME);
@@ -40,216 +49,507 @@ public final class PhoneScreen extends Screen {
     }
 
     @Override
-    protected void init() {
-        super.init();
-        int phoneWidth = 244;
-        int phoneHeight = 390;
-        int left = (this.width - phoneWidth) / 2;
-        int top = (this.height - phoneHeight) / 2;
-        int displayLeft = left + 13;
-        int displayTop = top + 30;
-        int displayWidth = phoneWidth - 26;
-
-        if (page == Page.HOME) {
-            addAppButton("Clock", Page.CLOCK, displayLeft + 10, displayTop + 105);
-            addAppButton("Maps", Page.MAPS, displayLeft + 91, displayTop + 105);
-            addAppButton("Calculator", Page.CALCULATOR, displayLeft + 10, displayTop + 166);
-            addAppButton("Contacts", Page.CONTACTS, displayLeft + 91, displayTop + 166);
-            addAppButton("Settings", Page.SETTINGS, displayLeft + 10, displayTop + 227);
-            addAppButton("Android OS", Page.ANDROID, displayLeft + 91, displayTop + 227);
-        } else {
-            addRenderableWidget(Button.builder(Component.literal("‹  Home"), button -> go(Page.HOME))
-                    .bounds(displayLeft + 8, displayTop + 8, 76, 22).build());
-        }
-
-        if (page == Page.ANDROID) {
-            addRenderableWidget(Button.builder(Component.literal("Start real Android"), button -> launchAndroid())
-                    .bounds(displayLeft + 9, displayTop + 108, displayWidth - 18, 28).build());
-            addRenderableWidget(Button.builder(Component.literal("Check installed devices"), button -> checkAndroidDevices())
-                    .bounds(displayLeft + 9, displayTop + 143, displayWidth - 18, 24).build());
-        }
-
-        if (page == Page.CONTACTS) {
-            addRenderableWidget(Button.builder(Component.literal("Open Minecraft chat"), button ->
-                    Minecraft.getInstance().setScreen(new ChatScreen("", false)))
-                    .bounds(displayLeft + 9, displayTop + 204, displayWidth - 18, 25).build());
-        }
-
-        if (page == Page.CALCULATOR) {
-            calculatorInput = new EditBox(this.font, displayLeft + 9, displayTop + 100,
-                    displayWidth - 18, 24, Component.literal("Expression"));
-            calculatorInput.setMaxLength(80);
-            calculatorInput.setHint(Component.literal("e.g. 125 * 1.2 + 4"));
-            addRenderableWidget(calculatorInput);
-            addRenderableWidget(Button.builder(Component.literal("Calculate"), button -> calculate())
-                    .bounds(displayLeft + 9, displayTop + 133, displayWidth - 18, 25).build());
-        }
+    public boolean isPauseScreen() {
+        return false;
     }
 
-    private void addAppButton(String label, Page target, int x, int y) {
-        addRenderableWidget(Button.builder(Component.literal(label), button -> go(target))
-                .bounds(x, y, 72, 49).build());
+    @Override
+    protected void init() {
+        super.init();
+        uiScale = Math.min(1.0F, Math.min((this.width - 28.0F) / BASE_WIDTH, (this.height - 24.0F) / BASE_HEIGHT));
+        uiScale = Math.max(0.55F, uiScale);
+        phoneLeft = (this.width - Math.round(BASE_WIDTH * uiScale)) / 2;
+        phoneTop = (this.height - Math.round(BASE_HEIGHT * uiScale)) / 2;
     }
 
     private void go(Page target) {
         Minecraft.getInstance().setScreen(new PhoneScreen(target));
     }
 
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        graphics.fill(0, 0, this.width, this.height, 0xB9000000);
+        graphics.pose().pushPose();
+        graphics.pose().translate(phoneLeft, phoneTop, 0.0F);
+        graphics.pose().scale(uiScale, uiScale, 1.0F);
+
+        // Polished aluminium frame, black glass bezel, camera island and side buttons.
+        roundRect(graphics, -5, 4, 350, 632, 46, 0xFF050609);
+        roundRect(graphics, 0, 0, BASE_WIDTH, BASE_HEIGHT, 43, 0xFF929AA8);
+        roundRect(graphics, 3, 3, 334, 634, 40, 0xFF151923);
+        roundRect(graphics, 8, 8, 324, 624, 35, DARK);
+        roundRect(graphics, 335, 132, 4, 54, 2, 0xFF737D8B);
+        roundRect(graphics, 335, 198, 4, 34, 2, 0xFF737D8B);
+        roundRect(graphics, 143, 9, 54, 17, 9, 0xFF050609);
+        circle(graphics, 188, 17, 4, 0xFF182C42);
+        circle(graphics, 188, 17, 2, 0xFF315C79);
+
+        if (page == Page.HOME) {
+            drawWallpaper(graphics);
+            drawStatusBar(graphics, true);
+            renderHome(graphics);
+        } else {
+            graphics.fill(10, 10, 330, 630, DARK);
+            drawStatusBar(graphics, false);
+            renderApp(graphics);
+        }
+        drawGestureBar(graphics);
+        graphics.pose().popPose();
+        super.render(graphics, mouseX, mouseY, partialTick);
+    }
+
+    private void drawWallpaper(GuiGraphics g) {
+        g.fill(10, 10, 330, 630, 0xFF20294B);
+        for (int i = 0; i < 155; i++) {
+            int shade = Math.max(0, 34 - i / 5);
+            int color = 0xFF000000 | ((25 + shade) << 16) | ((38 + shade) << 8) | Math.min(255, 90 + shade * 3);
+            g.fill(10, 10 + i * 4, 330, 14 + i * 4, color);
+        }
+        circle(g, 270, 195, 52, 0x443D76C8);
+        circle(g, 82, 405, 75, 0x333F5BC1);
+        circle(g, 255, 485, 62, 0x225F4AC8);
+        roundRect(g, 18, 48, 304, 2, 1, 0x22FFFFFF);
+    }
+
+    private void drawStatusBar(GuiGraphics g, boolean light) {
+        int color = light ? WHITE : 0xFFE7EAF1;
+        String time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"));
+        g.drawString(this.font, time, 25, 24, color, false);
+        // Tiny Wi-Fi, mobile signal and battery glyphs.
+        roundRect(g, 276, 25, 3, 5, 1, color);
+        roundRect(g, 281, 22, 3, 8, 1, color);
+        roundRect(g, 286, 19, 3, 11, 1, color);
+        roundRect(g, 296, 21, 18, 10, 2, color);
+        roundRect(g, 298, 23, 12, 6, 1, light ? 0xFF6CE0AC : GREEN);
+        roundRect(g, 315, 24, 2, 4, 1, color);
+        g.drawString(this.font, "5G", 257, 24, color, false);
+    }
+
+    private void renderHome(GuiGraphics g) {
+        String date = LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.UK));
+        g.drawString(this.font, date, 27, 70, WHITE, false);
+        drawLargeText(g, LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")), 25, 91, 3.2F, WHITE);
+
+        roundRect(g, 22, 166, 296, 74, 20, 0x553B4771);
+        g.drawString(this.font, "POCKETDROID", 38, 183, 0xFFDCE5FF, false);
+        Player player = Minecraft.getInstance().player;
+        String world = player == null ? "Ready when you are" : player.level().dimension().identifier().toString().toUpperCase(Locale.ROOT);
+        g.drawString(this.font, trim(world, 28), 38, 202, WHITE, false);
+        g.drawString(this.font, player == null ? "No world connected" : "X " + player.getBlockX() + "   Y " + player.getBlockY() + "   Z " + player.getBlockZ(),
+                38, 220, MUTED, false);
+
+        drawAppIcon(g, 26, 276, 50, 0xFF3D79D8, "C", "Clock");
+        drawAppIcon(g, 101, 276, 50, 0xFF27A58B, "M", "Maps");
+        drawAppIcon(g, 176, 276, 50, 0xFF687385, "÷", "Calculator");
+        drawAppIcon(g, 251, 276, 50, 0xFF778397, "S", "Settings");
+        drawAppIcon(g, 26, 372, 50, PURPLE, "D", "Discord");
+        drawAppIcon(g, 101, 372, 50, 0xFF229E82, "F", "FaceTime");
+        drawAppIcon(g, 176, 372, 50, 0xFF3D8DCC, "A", "Android");
+        drawAppIcon(g, 251, 372, 50, 0xFFCE8054, "C", "Contacts");
+
+        roundRect(g, 20, 510, 300, 70, 23, 0x553D4665);
+        drawDockIcon(g, 42, 522, 42, 0xFF278C75, "P");
+        drawDockIcon(g, 117, 522, 42, PURPLE, "D");
+        drawDockIcon(g, 192, 522, 42, 0xFF229E82, "F");
+        drawDockIcon(g, 267, 522, 42, 0xFF65728B, "•••");
+        g.drawCenteredString(this.font, "PocketDroid", 170, 597, 0xDDEAF0FF);
+    }
+
+    private void renderApp(GuiGraphics g) {
+        drawBackControl(g);
+        switch (page) {
+            case CLOCK -> renderClock(g);
+            case MAPS -> renderMaps(g);
+            case CALCULATOR -> renderCalculator(g);
+            case CONTACTS -> renderContacts(g);
+            case SETTINGS -> renderSettings(g);
+            case ANDROID -> renderAndroid(g);
+            case DISCORD -> renderDiscord(g);
+            case FACETIME -> renderFaceTime(g);
+            case HOME -> renderHome(g);
+        }
+    }
+
+    private void drawBackControl(GuiGraphics g) {
+        roundRect(g, 20, 53, 42, 34, 15, PANEL);
+        g.drawCenteredString(this.font, "‹", 41, 64, WHITE);
+        g.drawString(this.font, pageTitle(), 72, 65, WHITE, false);
+        g.drawString(this.font, "POCKETDROID", 72, 80, MUTED, false);
+        roundRect(g, 20, 101, 300, 1, 1, 0x443F4B60);
+    }
+
+    private String pageTitle() {
+        return switch (page) {
+            case CLOCK -> "Clock";
+            case MAPS -> "Maps";
+            case CALCULATOR -> "Calculator";
+            case CONTACTS -> "Contacts";
+            case SETTINGS -> "Settings";
+            case ANDROID -> "Android OS";
+            case DISCORD -> "Discord";
+            case FACETIME -> "FaceTime";
+            default -> "Home";
+        };
+    }
+
+    private void renderClock(GuiGraphics g) {
+        g.drawString(this.font, "LOCAL TIME", 28, 132, MUTED, false);
+        drawLargeText(g, LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")), 28, 161, 2.15F, WHITE);
+        g.drawString(this.font, LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.UK)), 28, 205, MUTED, false);
+        Level level = Minecraft.getInstance().level;
+        roundRect(g, 22, 248, 296, 82, 18, PANEL);
+        g.drawString(this.font, "MINECRAFT WORLD", 38, 264, MUTED, false);
+        if (level != null) {
+            long ticks = Math.floorMod(level.getDayTime(), 24000L);
+            long hours = ticks * 24L / 24000L;
+            long minutes = ticks * 1440L / 24000L % 60L;
+            g.drawString(this.font, String.format(Locale.ROOT, "%02d:%02d", hours, minutes), 38, 286, WHITE, false);
+            g.drawString(this.font, "Day " + (level.getDayTime() / 24000L + 1), 230, 286, GREEN, false);
+        } else {
+            g.drawString(this.font, "Join a world to see its time", 38, 290, MUTED, false);
+        }
+    }
+
+    private void renderMaps(GuiGraphics g) {
+        Player player = Minecraft.getInstance().player;
+        roundRect(g, 22, 124, 296, 230, 20, 0xFF1A2630);
+        circle(g, 170, 230, 72, 0xFF243A44);
+        circle(g, 170, 230, 53, 0xFF2A4A53);
+        circle(g, 170, 230, 31, 0xFF315E62);
+        g.fill(168, 158, 172, 300, 0x557DD5C6);
+        g.fill(98, 228, 242, 232, 0x557DD5C6);
+        circle(g, 170, 230, 9, 0xFF71E0C1);
+        g.drawCenteredString(this.font, "N", 170, 141, WHITE);
+        if (player == null) {
+            g.drawString(this.font, "No active world", 29, 376, MUTED, false);
+            return;
+        }
+        BlockPos pos = player.blockPosition();
+        Direction facing = player.getDirection();
+        roundRect(g, 22, 372, 296, 120, 18, PANEL);
+        g.drawString(this.font, "CURRENT POSITION", 38, 389, MUTED, false);
+        g.drawString(this.font, "X  " + pos.getX(), 38, 415, WHITE, false);
+        g.drawString(this.font, "Y  " + pos.getY(), 126, 415, WHITE, false);
+        g.drawString(this.font, "Z  " + pos.getZ(), 214, 415, WHITE, false);
+        g.drawString(this.font, "Facing " + facing.getName().toUpperCase(Locale.ROOT), 38, 451, GREEN, false);
+    }
+
+    private void renderCalculator(GuiGraphics g) {
+        roundRect(g, 22, 124, 296, 88, 18, PANEL);
+        g.drawString(this.font, calculatorInput.isBlank() ? "Enter an expression" : calculatorInput, 38, 149, MUTED, false);
+        g.drawString(this.font, calculatorResult.isBlank() ? "0" : calculatorResult, 38, 176, WHITE, false);
+        String[][] keys = {{"7", "8", "9", "÷"}, {"4", "5", "6", "×"}, {"1", "2", "3", "−"}, {"C", "0", ".", "+"}};
+        for (int row = 0; row < keys.length; row++) {
+            for (int col = 0; col < keys[row].length; col++) {
+                int x = 22 + col * 75;
+                int y = 230 + row * 65;
+                int color = col == 3 ? 0xFF35425D : PANEL;
+                roundRect(g, x, y, 65, 54, 15, color);
+                g.drawCenteredString(this.font, keys[row][col], x + 32, y + 20, WHITE);
+            }
+        }
+        roundRect(g, 22, 500, 296, 48, 16, PURPLE);
+        g.drawCenteredString(this.font, "=   Calculate", 170, 518, WHITE);
+    }
+
+    private void renderContacts(GuiGraphics g) {
+        Player player = Minecraft.getInstance().player;
+        roundRect(g, 22, 126, 296, 92, 18, PANEL);
+        circle(g, 66, 172, 25, 0xFFCE8054);
+        g.drawCenteredString(this.font, player == null ? "?" : player.getName().getString().substring(0, 1).toUpperCase(Locale.ROOT), 66, 166, WHITE);
+        g.drawString(this.font, player == null ? "No player connected" : player.getName().getString(), 104, 157, WHITE, false);
+        g.drawString(this.font, "Minecraft profile", 104, 177, MUTED, false);
+        roundRect(g, 22, 238, 296, 52, 16, 0xFF2B3546);
+        g.drawCenteredString(this.font, "Open Minecraft chat", 170, 257, WHITE);
+        g.drawString(this.font, "Discord messages are handled by Discord", 27, 321, MUTED, false);
+        g.drawString(this.font, "in the Android emulator.", 27, 339, MUTED, false);
+    }
+
+    private void renderSettings(GuiGraphics g) {
+        drawInfoRow(g, 126, "Device", "PocketDroid Android handset");
+        drawInfoRow(g, 184, "Minecraft", "Java Edition 1.21.11");
+        drawInfoRow(g, 242, "Mod loader", "NeoForge 21.11.48");
+        drawInfoRow(g, 300, "Java", "21");
+        drawInfoRow(g, 358, "Android SDK", AndroidEmulatorManager.findSdk().isPresent() ? "Detected" : "Not found");
+        roundRect(g, 22, 438, 296, 48, 16, 0xFF2B3546);
+        g.drawCenteredString(this.font, "Open Android settings", 170, 455, WHITE);
+    }
+
+    private void renderAndroid(GuiGraphics g) {
+        roundRect(g, 22, 122, 296, 87, 18, 0xFF21384C);
+        g.drawString(this.font, "REAL ANDROID", 39, 140, 0xFFA9D9FF, false);
+        g.drawString(this.font, "Starts the official Android Emulator", 39, 162, WHITE, false);
+        g.drawString(this.font, "on your computer in its own window.", 39, 179, MUTED, false);
+        drawButton(g, 22, 229, 296, 48, "Start Android emulator", 0xFF347FC0);
+        drawButton(g, 22, 289, 296, 44, "Check installed virtual devices", PANEL);
+        drawButton(g, 22, 345, 296, 44, "Open Discord on Android", 0xFF343A75);
+        drawButton(g, 22, 401, 296, 44, "Open FaceTime link screen", 0xFF246C5B);
+        drawStatus(g, 22, 470, 296, statusMessage);
+    }
+
+    private void renderDiscord(GuiGraphics g) {
+        // Discord-inspired layout, but real DMs and calls open in the user's own Discord session.
+        roundRect(g, 22, 122, 296, 62, 16, 0xFF252A3D);
+        circle(g, 53, 153, 17, PURPLE);
+        g.drawCenteredString(this.font, "D", 53, 147, WHITE);
+        g.drawString(this.font, "Discord", 80, 142, WHITE, false);
+        g.drawString(this.font, "Your account · real messages", 80, 160, MUTED, false);
+
+        g.drawString(this.font, "DIRECT MESSAGES", 28, 204, MUTED, false);
+        drawDmRow(g, 22, 220, "Friends", "Your Discord friends and DMs", 0xFF5865F2);
+        drawDmRow(g, 22, 281, "Servers", "Communities, channels and voice", 0xFF3E9B9A);
+        drawDmRow(g, 22, 342, "Calls", "Voice and video in Discord", 0xFF7889D8);
+        drawButton(g, 22, 423, 296, 48, "Launch Discord app", PURPLE);
+        drawButton(g, 22, 482, 296, 44, "Open Discord in Android browser", 0xFF343A75);
+        drawStatus(g, 22, 540, 296, statusMessage);
+    }
+
+    private void drawDmRow(GuiGraphics g, int x, int y, String title, String subtitle, int avatar) {
+        roundRect(g, x, y, 296, 51, 14, PANEL);
+        circle(g, x + 27, y + 25, 14, avatar);
+        g.drawCenteredString(this.font, title.substring(0, 1), x + 27, y + 19, WHITE);
+        g.drawString(this.font, title, x + 52, y + 11, WHITE, false);
+        g.drawString(this.font, trim(subtitle, 39), x + 52, y + 29, MUTED, false);
+    }
+
+    private void renderFaceTime(GuiGraphics g) {
+        roundRect(g, 22, 122, 296, 126, 20, 0xFF183E43);
+        circle(g, 170, 175, 40, 0xFF217F74);
+        g.drawCenteredString(this.font, "F", 170, 167, WHITE);
+        g.drawCenteredString(this.font, "FaceTime", 170, 224, WHITE);
+        g.drawString(this.font, "JOIN AN APPLE INVITATION", 28, 274, MUTED, false);
+        roundRect(g, 22, 296, 296, 54, 14, faceTimeInputFocused ? 0xFF304F58 : PANEL);
+        g.drawString(this.font, faceTimeLink.isBlank() ? "Paste FaceTime link here…" : trim(faceTimeLink, 40),
+                36, 316, faceTimeLink.isBlank() ? MUTED : WHITE, false);
+        drawButton(g, 22, 369, 296, 48, "Join FaceTime call", 0xFF197C68);
+        g.drawString(this.font, "A link must be created by an Apple user.", 27, 438, MUTED, false);
+        g.drawString(this.font, "Android joins using Chrome in the emulator.", 27, 456, MUTED, false);
+        drawStatus(g, 22, 486, 296, statusMessage);
+    }
+
+    private void drawInfoRow(GuiGraphics g, int y, String title, String value) {
+        roundRect(g, 22, y, 296, 48, 14, PANEL);
+        g.drawString(this.font, title, 37, y + 8, MUTED, false);
+        g.drawString(this.font, value, 37, y + 26, WHITE, false);
+    }
+
+    private void drawStatus(GuiGraphics g, int x, int y, int width, String message) {
+        if (message == null || message.isBlank()) return;
+        roundRect(g, x, y, width, 56, 13, 0xFF293747);
+        g.drawWordWrap(this.font, Component.literal(message), x + 10, y + 8, width - 20, WHITE);
+    }
+
+    private void drawButton(GuiGraphics g, int x, int y, int width, int height, String label, int color) {
+        roundRect(g, x, y, width, height, 15, color);
+        g.drawCenteredString(this.font, label, x + width / 2, y + height / 2 - 4, WHITE);
+    }
+
+    private void drawAppIcon(GuiGraphics g, int x, int y, int size, int color, String glyph, String label) {
+        roundRect(g, x, y, size, size, 16, color);
+        g.drawCenteredString(this.font, glyph, x + size / 2, y + 16, WHITE);
+        g.drawCenteredString(this.font, label, x + size / 2, y + size + 10, WHITE);
+    }
+
+    private void drawDockIcon(GuiGraphics g, int x, int y, int size, int color, String glyph) {
+        roundRect(g, x, y, size, size, 14, color);
+        g.drawCenteredString(this.font, glyph, x + size / 2, y + 14, WHITE);
+    }
+
+    private void drawGestureBar(GuiGraphics g) {
+        roundRect(g, 137, 614, 66, 5, 3, 0xDDFFFFFF);
+    }
+
+    private void drawLargeText(GuiGraphics g, String text, int x, int y, float scale, int color) {
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0.0F);
+        g.pose().scale(scale, scale, 1.0F);
+        g.drawString(this.font, text, 0, 0, color, false);
+        g.pose().popPose();
+    }
+
+    private static void roundRect(GuiGraphics g, int x, int y, int width, int height, int radius, int color) {
+        int r = Math.max(0, Math.min(radius, Math.min(width, height) / 2));
+        for (int row = 0; row < height; row++) {
+            int inset = 0;
+            if (r > 0 && row < r) {
+                double dy = r - row - 0.5D;
+                inset = r - (int) Math.floor(Math.sqrt(Math.max(0.0D, r * r - dy * dy)));
+            } else if (r > 0 && row >= height - r) {
+                double dy = row - (height - r) + 0.5D;
+                inset = r - (int) Math.floor(Math.sqrt(Math.max(0.0D, r * r - dy * dy)));
+            }
+            if (width - inset * 2 > 0) g.fill(x + inset, y + row, x + width - inset, y + row + 1, color);
+        }
+    }
+
+    private static void circle(GuiGraphics g, int centerX, int centerY, int radius, int color) {
+        for (int y = -radius; y <= radius; y++) {
+            int halfWidth = (int) Math.floor(Math.sqrt(Math.max(0, radius * radius - y * y)));
+            g.fill(centerX - halfWidth, centerY + y, centerX + halfWidth + 1, centerY + y + 1, color);
+        }
+    }
+
+    private static String trim(String value, int limit) {
+        if (value == null) return "";
+        return value.length() <= limit ? value : value.substring(0, Math.max(0, limit - 1)) + "…";
+    }
+
+    private boolean hit(double mouseX, double mouseY, int x, int y, int width, int height) {
+        int localX = (int) ((mouseX - phoneLeft) / uiScale);
+        int localY = (int) ((mouseY - phoneTop) / uiScale);
+        return localX >= x && localX < x + width && localY >= y && localY < y + height;
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button != 0 || !hit(mouseX, mouseY, 8, 8, 324, 624)) return super.mouseClicked(mouseX, mouseY, button);
+        faceTimeInputFocused = false;
+
+        if (page == Page.HOME) {
+            if (hit(mouseX, mouseY, 26, 276, 50, 72)) go(Page.CLOCK);
+            else if (hit(mouseX, mouseY, 101, 276, 50, 72)) go(Page.MAPS);
+            else if (hit(mouseX, mouseY, 176, 276, 50, 72)) go(Page.CALCULATOR);
+            else if (hit(mouseX, mouseY, 251, 276, 50, 72)) go(Page.SETTINGS);
+            else if (hit(mouseX, mouseY, 26, 372, 50, 72) || hit(mouseX, mouseY, 117, 522, 42, 42)) go(Page.DISCORD);
+            else if (hit(mouseX, mouseY, 101, 372, 50, 72) || hit(mouseX, mouseY, 192, 522, 42, 42)) go(Page.FACETIME);
+            else if (hit(mouseX, mouseY, 176, 372, 50, 72) || hit(mouseX, mouseY, 267, 522, 42, 42)) go(Page.ANDROID);
+            else if (hit(mouseX, mouseY, 251, 372, 50, 72) || hit(mouseX, mouseY, 42, 522, 42, 42)) go(Page.CONTACTS);
+            return true;
+        }
+
+        if (hit(mouseX, mouseY, 20, 53, 42, 34) || hit(mouseX, mouseY, 137, 610, 66, 12)) {
+            go(Page.HOME);
+            return true;
+        }
+
+        if (page == Page.ANDROID) {
+            if (hit(mouseX, mouseY, 22, 229, 296, 48)) launchAndroid();
+            else if (hit(mouseX, mouseY, 22, 289, 296, 44)) checkAndroidDevices();
+            else if (hit(mouseX, mouseY, 22, 345, 296, 44)) openDiscordApp();
+            else if (hit(mouseX, mouseY, 22, 401, 296, 44)) go(Page.FACETIME);
+            return true;
+        }
+        if (page == Page.DISCORD) {
+            if (hit(mouseX, mouseY, 22, 423, 296, 48)) openDiscordApp();
+            else if (hit(mouseX, mouseY, 22, 482, 296, 44)) openDiscordWeb();
+            return true;
+        }
+        if (page == Page.FACETIME) {
+            if (hit(mouseX, mouseY, 22, 296, 296, 54)) {
+                faceTimeInputFocused = true;
+                return true;
+            }
+            if (hit(mouseX, mouseY, 22, 369, 296, 48)) joinFaceTime();
+            return true;
+        }
+        if (page == Page.CONTACTS && hit(mouseX, mouseY, 22, 238, 296, 52)) {
+            Minecraft.getInstance().setScreen(new ChatScreen("", false));
+            return true;
+        }
+        if (page == Page.SETTINGS && hit(mouseX, mouseY, 22, 438, 296, 48)) {
+            go(Page.ANDROID);
+            return true;
+        }
+        if (page == Page.CALCULATOR) handleCalculatorClick(mouseX, mouseY);
+        return true;
+    }
+
+    private void handleCalculatorClick(double mouseX, double mouseY) {
+        String[][] keys = {{"7", "8", "9", "/"}, {"4", "5", "6", "*"}, {"1", "2", "3", "-"}, {"C", "0", ".", "+"}};
+        for (int row = 0; row < keys.length; row++) {
+            for (int col = 0; col < keys[row].length; col++) {
+                int x = 22 + col * 75;
+                int y = 230 + row * 65;
+                if (hit(mouseX, mouseY, x, y, 65, 54)) {
+                    String key = keys[row][col];
+                    if (key.equals("C")) { calculatorInput = ""; calculatorResult = ""; }
+                    else if (calculatorInput.length() < 36) calculatorInput += key;
+                    return;
+                }
+            }
+        }
+        if (hit(mouseX, mouseY, 22, 500, 296, 48)) calculate();
+    }
+
     private void calculate() {
-        if (calculatorInput == null) return;
         try {
-            double value = new ExpressionParser(calculatorInput.getValue()).parse();
-            if (!Double.isFinite(value)) throw new IllegalArgumentException("Result is not finite");
-            calculatorResult = String.format(Locale.ROOT, "%.8f", value)
-                    .replaceAll("0+$", "").replaceAll("\\.$", "");
+            double result = new ExpressionParser(calculatorInput).parse();
+            if (!Double.isFinite(result)) throw new IllegalArgumentException("Non-finite result");
+            calculatorResult = String.format(Locale.ROOT, "%.8f", result).replaceAll("0+$", "").replaceAll("\\.$", "");
         } catch (RuntimeException exception) {
             calculatorResult = "Invalid expression";
         }
     }
 
-    @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        // Avoid the vanilla blur pass: newer GUI render states allow blur only once per frame,
-        // and other screens/mods may already have requested it. A dim overlay is stable.
-        graphics.fill(0, 0, this.width, this.height, 0xC8101319);
-        int phoneWidth = 244;
-        int phoneHeight = 390;
-        int left = (this.width - phoneWidth) / 2;
-        int top = (this.height - phoneHeight) / 2;
-        int displayLeft = left + 13;
-        int displayTop = top + 30;
-        int displayWidth = phoneWidth - 26;
-        int displayHeight = phoneHeight - 43;
-
-        graphics.fill(left, top, left + phoneWidth, top + phoneHeight, OUTER);
-        graphics.fill(displayLeft, displayTop, displayLeft + displayWidth, displayTop + displayHeight, SCREEN);
-        graphics.fill(left + 92, top + 8, left + 152, top + 13, 0xFF06080B);
-        graphics.fill(displayLeft + 8, displayTop + 6, displayLeft + 30, displayTop + 8, ACCENT);
-        graphics.drawString(this.font, "POCKETDROID", displayLeft + 8, displayTop + 18, TEXT, false);
-        graphics.drawString(this.font, LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")),
-                displayLeft + displayWidth - 43, displayTop + 18, MUTED, false);
-        graphics.fill(displayLeft + 8, displayTop + 39, displayLeft + displayWidth - 8, displayTop + 40, 0xFF33404E);
-
-        switch (page) {
-            case HOME -> renderHome(graphics, displayLeft, displayTop, displayWidth);
-            case CLOCK -> renderClock(graphics, displayLeft, displayTop, displayWidth);
-            case MAPS -> renderMaps(graphics, displayLeft, displayTop, displayWidth);
-            case CALCULATOR -> renderCalculator(graphics, displayLeft, displayTop, displayWidth);
-            case CONTACTS -> renderContacts(graphics, displayLeft, displayTop, displayWidth);
-            case SETTINGS -> renderSettings(graphics, displayLeft, displayTop, displayWidth);
-            case ANDROID -> renderAndroid(graphics, displayLeft, displayTop, displayWidth);
-        }
-
-        graphics.drawCenteredString(this.font, "●  ●  ●", this.width / 2, top + phoneHeight - 17, 0xFF7C8793);
-        super.render(graphics, mouseX, mouseY, partialTick);
-    }
-
-    private void renderHome(GuiGraphics graphics, int x, int y, int width) {
-        Player player = Minecraft.getInstance().player;
-        String greeting = player == null ? "Welcome" : "Hello, " + player.getName().getString();
-        graphics.drawString(this.font, greeting, x + 10, y + 58, TEXT, false);
-        graphics.drawString(this.font, "Your world, in your pocket.", x + 10, y + 73, MUTED, false);
-        graphics.fill(x + 9, y + 90, x + width - 9, y + 96, ACCENT);
-        graphics.drawCenteredString(this.font, "APPS", x + width / 2, y + 215, MUTED);
-        graphics.drawCenteredString(this.font, "Real Android via your PC emulator", x + width / 2, y + 294, 0xFF82909D);
-    }
-
-    private void renderClock(GuiGraphics graphics, int x, int y, int width) {
-        graphics.drawString(this.font, "Clock", x + 10, y + 64, ACCENT, false);
-        graphics.drawCenteredString(this.font, LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")),
-                x + width / 2, y + 112, TEXT);
-        Level level = Minecraft.getInstance().level;
-        if (level != null) {
-            long ticks = Math.floorMod(level.getDayTime(), 24000L);
-            long hours = (ticks * 24L / 24000L) % 24L;
-            long minutes = (ticks * 1440L / 24000L) % 60L;
-            graphics.drawCenteredString(this.font, String.format(Locale.ROOT, "World time  %02d:%02d", hours, minutes),
-                    x + width / 2, y + 153, MUTED);
-            graphics.drawCenteredString(this.font, "Day " + (level.getDayTime() / 24000L + 1),
-                    x + width / 2, y + 171, MUTED);
-        } else {
-            graphics.drawCenteredString(this.font, "Join a world for its time", x + width / 2, y + 153, MUTED);
-        }
-    }
-
-    private void renderMaps(GuiGraphics graphics, int x, int y, int width) {
-        graphics.drawString(this.font, "Maps & compass", x + 10, y + 64, ACCENT, false);
-        Player player = Minecraft.getInstance().player;
-        if (player == null) {
-            graphics.drawString(this.font, "No world is currently loaded.", x + 10, y + 100, MUTED, false);
-            return;
-        }
-        BlockPos pos = player.blockPosition();
-        Direction facing = player.getDirection();
-        graphics.drawString(this.font, "POSITION", x + 10, y + 102, MUTED, false);
-        graphics.drawString(this.font, "X  " + pos.getX(), x + 10, y + 121, TEXT, false);
-        graphics.drawString(this.font, "Y  " + pos.getY(), x + 10, y + 138, TEXT, false);
-        graphics.drawString(this.font, "Z  " + pos.getZ(), x + 10, y + 155, TEXT, false);
-        graphics.drawString(this.font, "FACING", x + 10, y + 190, MUTED, false);
-        graphics.drawCenteredString(this.font, facing.getName().toUpperCase(Locale.ROOT), x + width / 2, y + 214, ACCENT);
-        graphics.drawString(this.font, "DIMENSION", x + 10, y + 245, MUTED, false);
-        graphics.drawString(this.font, player.level().dimension().identifier().toString(), x + 10, y + 263, TEXT, false);
-    }
-
-    private void renderCalculator(GuiGraphics graphics, int x, int y, int width) {
-        graphics.drawString(this.font, "Calculator", x + 10, y + 64, ACCENT, false);
-        graphics.drawString(this.font, "Supports +  −  ×  ÷  and brackets", x + 10, y + 83, MUTED, false);
-        if (!calculatorResult.isEmpty()) {
-            graphics.drawString(this.font, "RESULT", x + 10, y + 176, MUTED, false);
-            graphics.drawString(this.font, calculatorResult, x + 10, y + 195, TEXT, false);
-        }
-    }
-
-    private void renderContacts(GuiGraphics graphics, int x, int y, int width) {
-        graphics.drawString(this.font, "Contacts", x + 10, y + 64, ACCENT, false);
-        Player player = Minecraft.getInstance().player;
-        graphics.drawString(this.font, "PLAYER", x + 10, y + 105, MUTED, false);
-        graphics.drawString(this.font, player == null ? "Offline" : player.getName().getString(), x + 10, y + 124, TEXT, false);
-        graphics.drawString(this.font, "Minecraft player profile", x + 10, y + 164, MUTED, false);
-        graphics.drawString(this.font, "Use the button below for chat", x + 10, y + 182, MUTED, false);
-    }
-
-    private void renderSettings(GuiGraphics graphics, int x, int y, int width) {
-        graphics.drawString(this.font, "Settings", x + 10, y + 64, ACCENT, false);
-        graphics.drawString(this.font, "Device", x + 10, y + 105, MUTED, false);
-        graphics.drawString(this.font, "PocketDroid 1.1.1", x + 10, y + 124, TEXT, false);
-        graphics.drawString(this.font, "Android emulator bridge", x + 10, y + 143, TEXT, false);
-        graphics.drawString(this.font, "NeoForge 1.21.11 · Java 21", x + 10, y + 162, TEXT, false);
-        graphics.drawString(this.font, AndroidEmulatorManager.findSdk().isPresent()
-                ? "Android SDK detected" : "Android SDK not detected", x + 10, y + 202,
-                AndroidEmulatorManager.findSdk().isPresent() ? ACCENT : MUTED, false);
-    }
-
-    private void renderAndroid(GuiGraphics graphics, int x, int y, int width) {
-        graphics.drawString(this.font, "Real Android emulator", x + 10, y + 64, ACCENT, false);
-        graphics.drawString(this.font, "Runs the official Android OS", x + 10, y + 84, TEXT, false);
-        graphics.drawString(this.font, "in a separate desktop window.", x + 10, y + 101, TEXT, false);
-        graphics.drawString(this.font, "Install Android Studio and an AVD", x + 10, y + 183, MUTED, false);
-        graphics.drawString(this.font, "to run actual Android apps and APKs.", x + 10, y + 199, MUTED, false);
-        if (!androidStatus.isBlank()) {
-            graphics.drawWordWrap(this.font, Component.literal(androidStatus), x + 10, y + 234,
-                    width - 20, androidStatus.startsWith("Started") ? ACCENT : TEXT);
-        }
-    }
-
     private void launchAndroid() {
         AndroidEmulatorManager.LaunchResult result = AndroidEmulatorManager.launchConfiguredOrFirstAvd();
-        androidStatus = result.message();
+        statusMessage = result.message();
     }
 
     private void checkAndroidDevices() {
         try {
             var avds = AndroidEmulatorManager.listAvds();
-            androidStatus = avds.isEmpty() ? "No AVDs found. Create one in Android Studio Device Manager."
-                    : "Available Android devices: " + String.join(", ", avds);
+            statusMessage = avds.isEmpty() ? "No virtual devices found. Create a phone in Android Studio Device Manager."
+                    : "Available devices: " + String.join(", ", avds);
         } catch (Exception exception) {
-            androidStatus = exception.getMessage() == null ? "Could not detect Android devices." : exception.getMessage();
+            statusMessage = exception.getMessage() == null ? "Could not detect Android devices." : exception.getMessage();
         }
     }
 
+    private void openDiscordApp() {
+        AndroidEmulatorManager.LaunchResult result = AndroidEmulatorManager.launchInstalledAndroidApp("com.discord");
+        statusMessage = result.message();
+    }
+
+    private void openDiscordWeb() {
+        AndroidEmulatorManager.LaunchResult result = AndroidEmulatorManager.openUrlInAndroidBrowser("https://discord.com/app");
+        statusMessage = result.message();
+    }
+
+    private void joinFaceTime() {
+        AndroidEmulatorManager.LaunchResult result = AndroidEmulatorManager.openUrlInAndroidBrowser(faceTimeLink.trim());
+        statusMessage = result.message();
+    }
+
     @Override
-    public boolean isPauseScreen() {
-        return false;
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (page == Page.FACETIME && faceTimeInputFocused) {
+            if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
+                joinFaceTime();
+                faceTimeInputFocused = false;
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_BACKSPACE) {
+                if (!faceTimeLink.isEmpty()) faceTimeLink = faceTimeLink.substring(0, faceTimeLink.length() - 1);
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_V && (modifiers & GLFW.GLFW_MOD_CONTROL) != 0) {
+                String clipboard = Minecraft.getInstance().keyboardHandler.getClipboard();
+                if (clipboard != null) {
+                    String pasted = clipboard.trim();
+                    if (pasted.length() <= 512) faceTimeLink = pasted;
+                }
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                faceTimeInputFocused = false;
+                return true;
+            }
+        }
+        if (keyCode == GLFW.GLFW_KEY_BACKSPACE && page != Page.HOME) {
+            go(Page.HOME);
+            return true;
+        }
+        return super.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    @Override
+    public boolean charTyped(char codePoint, int modifiers) {
+        if (page == Page.FACETIME && faceTimeInputFocused && !Character.isISOControl(codePoint) && faceTimeLink.length() < 512) {
+            faceTimeLink += codePoint;
+            return true;
+        }
+        return super.charTyped(codePoint, modifiers);
     }
 
     private static final class ExpressionParser {
