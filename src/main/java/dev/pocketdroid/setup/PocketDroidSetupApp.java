@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.25";
+    private static final String VERSION = "1.3.26";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -393,6 +393,11 @@ public final class PocketDroidSetupApp {
             Path initrdBase = dataFolder.resolve("lineage-pc-initrd-" + bootImageId + ".img");
             Path kernel = extractIsoFile(iso, "lineage/kernel", kernelBase);
             Path initrd = extractIsoFile(iso, "lineage/initrd.img", initrdBase);
+            // QEMU usb-tablet uses absolute coordinates, but Android-x86 can
+            // classify its 0627:0001 input device as a touchpad. Overlay an init
+            // action that installs the matching IDC before InputReader starts.
+            Path touchInitrd = dataFolder.resolve("lineage-pc-initrd-" + bootImageId + "-touch.img");
+            initrd = patchInitrdForTouchscreen(initrd, touchInitrd, dataFolder.resolve("pocketdroid-touch-initrc.tmp"));
             Path pcx = dataFolder.resolve("android17-userdata.pcx");
             extractInitrdFile(initrd, "persist/userdata.pcx", pcx);
             if (Files.size(kernel) < 1024L * 1024L || Files.size(kernel) > 256L * 1024L * 1024L) {
@@ -772,6 +777,56 @@ public final class PocketDroidSetupApp {
             }
         }
         throw new IOException("The Android initrd does not contain " + wanted + ".");
+    }
+
+    private static void writeCpioPadding(java.io.ByteArrayOutputStream output) {
+        while ((output.size() & 3) != 0) output.write(0);
+    }
+
+    private static void writeNewcEntry(java.io.ByteArrayOutputStream output, String name, byte[] data, int inode)
+            throws IOException {
+        byte[] nameBytes = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int nameSize = nameBytes.length + 1;
+        String header = String.format(Locale.ROOT,
+                "070701%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x",
+                inode, 0100644, 0, 0, 1, 0, data.length, 0, 0, 0, 0, nameSize, 0);
+        output.write(header.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        output.write(nameBytes);
+        output.write(0);
+        writeCpioPadding(output);
+        output.write(data);
+        writeCpioPadding(output);
+    }
+
+    private static Path patchInitrdForTouchscreen(Path original, Path destination, Path temporaryInitRc)
+            throws IOException {
+        extractInitrdFile(original, "init.rc", temporaryInitRc);
+        try {
+            String initRc = Files.readString(temporaryInitRc, java.nio.charset.StandardCharsets.UTF_8);
+            String marker = "Vendor_0627_Product_0001.idc";
+            if (initRc.contains(marker)) {
+                return original;
+            }
+            String touchAction = "\n# PocketDroid: treat QEMU USB tablet input as finger touchscreen events.\n"
+                    + "on post-fs-data\n"
+                    + "    mkdir /data/system/devices 0771 system system\n"
+                    + "    mkdir /data/system/devices/idc 0771 system system\n"
+                    + "    write /data/system/devices/idc/" + marker + " touch.deviceType = touchScreen\n"
+                    + "    chown system system /data/system/devices/idc/" + marker + "\n"
+                    + "    chmod 0644 /data/system/devices/idc/" + marker + "\n";
+            String patchedInitRc = initRc.endsWith("\n") ? initRc + touchAction : initRc + "\n" + touchAction;
+            byte[] initBytes = patchedInitRc.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+            java.io.ByteArrayOutputStream overlay = new java.io.ByteArrayOutputStream();
+            writeNewcEntry(overlay, "init.rc", initBytes, 1);
+            writeNewcEntry(overlay, "TRAILER!!!", new byte[0], 0);
+            Files.createDirectories(destination.toAbsolutePath().getParent());
+            Files.copy(original, destination);
+            Files.write(destination, overlay.toByteArray(), StandardOpenOption.APPEND);
+            return destination;
+        } finally {
+            Files.deleteIfExists(temporaryInitRc);
+        }
     }
 
     private static String psLiteral(String value) {
