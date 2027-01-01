@@ -158,7 +158,7 @@ public final class PocketDroidEngine {
                     "-netdev", "user,id=net0",
                     "-device", "virtio-net-pci,netdev=net0",
                     "-drive", "file=" + disk + ",if=none,id=pocketdroid-media,format=vhdx",
-                    "-device", "virtio-blk-pci,drive=pocketdroid-media",
+                    "-device", "ide-hd,drive=pocketdroid-media,bus=ide.1",
                     "-kernel", kernel.toString(),
                     "-initrd", initrd.toString(),
                     "-append", "androidboot.hardware=pc androidboot.selinux=permissive "

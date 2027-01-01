@@ -203,7 +203,7 @@ public final class PocketDroidSetupApp {
         note.gridy++;
         storageNotes.add(freeSpaceStatus, note);
         note.gridy++;
-        JLabel noteText = label("Keep at least 12 GB free. The VHDX grows as Android writes data; apps and settings stay in persistent storage outside Minecraft worlds.");
+        JLabel noteText = label("Keep at least 12 GB free. Android starts with an 8 GB persistent data image inside the selected dynamic VHDX; the image is stored outside Minecraft worlds.");
         noteText.setForeground(new java.awt.Color(166, 181, 205));
         storageNotes.add(noteText, note);
         storagePanel.add(storageNotes, BorderLayout.SOUTH);
@@ -398,8 +398,9 @@ public final class PocketDroidSetupApp {
                 appendLog("Existing Android 17 VHDX found. Its persistent user data will be preserved.");
             }
 
-            long requestedDataBytes = Math.max(8L * 1024L * 1024L * 1024L,
-                    selectedDiskBytes() - Files.size(iso) - 1024L * 1024L * 1024L);
+            // LineageOS PC uses an 8 GB default for its persistent live-data image.
+            // Keep the VHDX dynamically allocated rather than reserving its whole virtual limit.
+            long requestedDataBytes = 8L * 1024L * 1024L * 1024L;
             preparePersistentMedia(disk, iso, pcx, requestedDataBytes);
 
             Properties config = new Properties();
