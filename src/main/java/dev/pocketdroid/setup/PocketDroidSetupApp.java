@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.14";
+    private static final String VERSION = "1.3.15";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -848,11 +848,11 @@ public final class PocketDroidSetupApp {
                     $driveRoot = $driveLetter + ':'
                     $volumeRoot = $driveRoot + [char]92
 
-                    $fsInfoOutput = & "$env:SystemRoot\System32\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
+                    $fsInfoOutput = & "$env:SystemRoot\\System32\\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
                     $fsInfoExitCode = $LASTEXITCODE
                     $fsInfoText = ($fsInfoOutput | Out-String)
                     if ($fsInfoExitCode -eq 0) {
-                        if ($fsInfoText -notmatch '(?im)File System Name\s*:\s*exFAT') {
+                        if ($fsInfoText -notmatch '(?im)File System Name\\s*:\\s*exFAT') {
                             throw ('The existing Android 17 storage volume is not exFAT. It was not reformatted to protect your data. ' + $fsInfoText.Trim())
                         }
                         [System.IO.File]::AppendAllText($LogPath, 'Existing exFAT Android 17 volume detected; preserving it.' + [Environment]::NewLine)
@@ -867,7 +867,7 @@ public final class PocketDroidSetupApp {
                             'exit'
                         )
                         [System.IO.File]::WriteAllLines($diskpartFile, $diskpartCommands, [System.Text.Encoding]::ASCII)
-                        $diskpartOutput = & "$env:SystemRoot\System32\diskpart.exe" /s $diskpartFile 2>&1
+                        $diskpartOutput = & "$env:SystemRoot\\System32\\diskpart.exe" /s $diskpartFile 2>&1
                         $diskpartExitCode = $LASTEXITCODE
                         $diskpartText = ($diskpartOutput | Out-String)
                         Remove-Item -LiteralPath $diskpartFile -Force -ErrorAction SilentlyContinue
@@ -880,11 +880,11 @@ public final class PocketDroidSetupApp {
                     # while Windows publishes the newly mounted filesystem.
                     $filesystemReady = $false
                     for ($attempt = 0; $attempt -lt 20; $attempt++) {
-                        $fsInfoOutput = & "$env:SystemRoot\System32\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
+                        $fsInfoOutput = & "$env:SystemRoot\\System32\\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
                         $fsInfoExitCode = $LASTEXITCODE
                         $fsInfoText = ($fsInfoOutput | Out-String)
                         if ($fsInfoExitCode -eq 0) {
-                            if ($fsInfoText -match '(?im)File System Name\s*:\s*exFAT') {
+                            if ($fsInfoText -match '(?im)File System Name\\s*:\\s*exFAT') {
                                 $filesystemReady = $true
                                 break
                             }
