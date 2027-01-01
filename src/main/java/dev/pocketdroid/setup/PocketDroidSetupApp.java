@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.12";
+    private static final String VERSION = "1.3.13";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -837,20 +837,40 @@ public final class PocketDroidSetupApp {
                         throw ('Windows attached Android 17 storage but its drive letter was not visible after 10 seconds. Disk number: ' + $disk.Number)
                     }
 
-                    $volume = Get-Volume -Partition $partition -ErrorAction Stop
+                    # Query volumes by drive letter, not by MSFT_Partition association.
+                    # Some Windows Storage providers fail Get-Volume -Partition for a
+                    # freshly attached VHDX even after its drive letter is assigned.
+                    $driveLetter = [string]$partition.DriveLetter
+                    if ([string]::IsNullOrWhiteSpace($driveLetter)) {
+                        throw 'Windows assigned no drive letter to the Android 17 storage partition.'
+                    }
+
+                    $volume = $null
+                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                        $volume = Get-Volume -DriveLetter $driveLetter -ErrorAction SilentlyContinue
+                        if ($volume) { break }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    if (-not $volume) {
+                        throw ('Windows assigned ' + $driveLetter + ': but did not publish its volume after 10 seconds. The VHDX is preserved; retry preparation.')
+                    }
+
                     if ($needsFormat -or $volume.FileSystem -eq 'RAW' -or [string]::IsNullOrWhiteSpace([string]$volume.FileSystem)) {
-                        Format-Volume -Partition $partition -FileSystem exFAT -NewFileSystemLabel 'LINEAGE' -AllocationUnitSize 131072 -Confirm:$false -Force -ErrorAction Stop | Out-Null
+                        Format-Volume -DriveLetter $driveLetter -FileSystem exFAT -NewFileSystemLabel 'LINEAGE' -AllocationUnitSize 131072 -Confirm:$false -Force -ErrorAction Stop | Out-Null
                     } elseif ($volume.FileSystem -ne 'exFAT') {
                         throw ('The existing Android 17 storage volume uses ' + $volume.FileSystem + ', not exFAT. It was not reformatted to protect your data.')
                     }
 
-                    # Formatting can refresh the Storage provider's partition object.
-                    $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
-                    $volume = Get-Volume -Partition $partition -ErrorAction Stop
-                    $driveLetter = [string]$partition.DriveLetter
-                    if ([string]::IsNullOrWhiteSpace($driveLetter)) { $driveLetter = [string]$volume.DriveLetter }
-                    if ([string]::IsNullOrWhiteSpace($driveLetter)) {
-                        throw 'The Android 17 volume was formatted but Windows did not publish its drive letter. The VHDX is preserved; retry preparation.'
+                    # Re-query by drive letter after formatting; never use the
+                    # partition-to-volume CIM association on this path.
+                    $volume = $null
+                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                        $volume = Get-Volume -DriveLetter $driveLetter -ErrorAction SilentlyContinue
+                        if ($volume -and $volume.FileSystem -eq 'exFAT') { break }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    if (-not $volume -or $volume.FileSystem -ne 'exFAT') {
+                        throw ('The Android 17 volume ' + $driveLetter + ': did not become ready as exFAT after formatting. The VHDX is preserved.')
                     }
                     $volumeRoot = "$($driveLetter):\"
                     $isoDestination = Join-Path $volumeRoot 'lineage-pc.iso'
