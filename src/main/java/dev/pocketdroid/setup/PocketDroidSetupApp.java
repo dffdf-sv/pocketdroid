@@ -929,7 +929,7 @@ public final class PocketDroidSetupApp {
                                 if ([string]$fileSystemDrive.Name -match '^[A-Za-z]$') { [void]$usedLetters.Add([string]$fileSystemDrive.Name) }
                             }
                             foreach ($logicalDrive in [System.IO.DriveInfo]::GetDrives()) {
-                                if ($logicalDrive.Name -match '^([A-Za-z]):\\') { [void]$usedLetters.Add($Matches[1]) }
+                                if ($logicalDrive.Name -match '^[A-Za-z]:') { [void]$usedLetters.Add($logicalDrive.Name.Substring(0,1)) }
                             }
                             if ($usedLetters.Contains([string]$candidateLetter)) { continue }
 
