@@ -423,17 +423,16 @@ public final class PhoneScreen extends Screen {
 
     private void renderAndroid(GuiGraphics g) {
         roundRect(g, 22, 122, 296, 87, 18, 0xFF21384C);
-        g.drawString(this.font, "POCKETDROID ANDROID", 39, 140, 0xFFA9D9FF, false);
-        g.drawString(this.font, "Runs inside this Minecraft phone.", 39, 162, WHITE, false);
-        g.drawString(this.font, "No Android Studio or SDK required.", 39, 179, MUTED, false);
-        drawButton(g, 22, 229, 296, 48, "Install Android from ISO", 0xFF347FC0);
-        drawButton(g, 22, 289, 296, 44, "Boot installed Android", 0xFF276E5C);
-        drawButton(g, 22, 345, 296, 44, "Open Android mirror", PANEL);
-        drawButton(g, 22, 401, 296, 44, "Stop Android VM", 0xFF773C4C);
+        g.drawString(this.font, "POCKETDROID · ANDROID 17", 39, 140, 0xFFA9D9FF, false);
+        g.drawString(this.font, "LineageOS 24 PC build · x86-64", 39, 162, WHITE, false);
+        g.drawString(this.font, "Persistent data · automatic first-run tour", 39, 179, MUTED, false);
+        drawButton(g, 22, 229, 296, 48, "Boot Android 17", 0xFF347FC0);
+        drawButton(g, 22, 289, 296, 44, "Open Android mirror", PANEL);
+        drawButton(g, 22, 345, 296, 44, "Stop Android VM", 0xFF773C4C);
         String vmInfo = "VM: " + (PocketDroidEngine.isRunning() ? "Running" : "Stopped")
-                + " · Disk: " + (PocketDroidEngine.hasInstalledAndroid() ? "Ready" : "Not installed")
-                + " · ISO: " + (PocketDroidEngine.hasInstallerIso() ? "Ready" : "Not found");
-        drawStatus(g, 22, 458, 296, statusMessage.isBlank() ? vmInfo + "\n" + PocketDroidEngine.getStatus() : statusMessage);
+                + " · Android 17 image: " + (PocketDroidEngine.hasInstallerIso() ? "Ready" : "Not prepared")
+                + " · Persistent storage: " + (PocketDroidEngine.hasInstalledAndroid() ? "Ready" : "Missing");
+        drawStatus(g, 22, 405, 296, statusMessage.isBlank() ? vmInfo + "\n" + PocketDroidEngine.getStatus() : statusMessage);
     }
 
     private void renderDiscord(GuiGraphics g) {
@@ -618,10 +617,9 @@ public final class PhoneScreen extends Screen {
         }
 
         if (page == Page.ANDROID) {
-            if (hit(mouseX, mouseY, 22, 229, 296, 48)) installAndroid();
-            else if (hit(mouseX, mouseY, 22, 289, 296, 44)) launchAndroid();
-            else if (hit(mouseX, mouseY, 22, 345, 296, 44)) go(Page.MIRROR);
-            else if (hit(mouseX, mouseY, 22, 401, 296, 44)) statusMessage = PocketDroidEngine.stop();
+            if (hit(mouseX, mouseY, 22, 229, 296, 48)) launchAndroid();
+            else if (hit(mouseX, mouseY, 22, 289, 296, 44)) go(Page.MIRROR);
+            else if (hit(mouseX, mouseY, 22, 345, 296, 44)) statusMessage = PocketDroidEngine.stop();
             return true;
         }
         if (page == Page.DISCORD) {

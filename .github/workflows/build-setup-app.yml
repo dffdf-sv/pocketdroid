@@ -30,7 +30,7 @@ jobs:
           New-Item -ItemType Directory -Force build\setup-classes, build\setup-libs | Out-Null
           javac -encoding UTF-8 -d build\setup-classes src\main\java\dev\pocketdroid\setup\PocketDroidSetupApp.java
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          jar --create --file build\setup-libs\pocketdroid-setup-1.3.8.jar --main-class dev.pocketdroid.setup.PocketDroidSetupApp -C build\setup-classes .
+          jar --create --file build\setup-libs\pocketdroid-setup-1.3.9.jar --main-class dev.pocketdroid.setup.PocketDroidSetupApp -C build\setup-classes .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package self-contained Windows app
@@ -44,7 +44,7 @@ jobs:
             --main-jar $jarPath.Name `
             --main-class dev.pocketdroid.setup.PocketDroidSetupApp `
             --name PocketDroid-Setup `
-            --app-version 1.3.8 `
+            --app-version 1.3.9 `
             --vendor PocketDroid `
             --dest build\setup-dist
           if (-not (Test-Path "build\setup-dist\PocketDroid-Setup\PocketDroid-Setup.exe")) {
