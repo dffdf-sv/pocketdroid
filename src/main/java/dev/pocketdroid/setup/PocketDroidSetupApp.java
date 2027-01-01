@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.9";
+    private static final String VERSION = "1.3.10";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -203,7 +203,7 @@ public final class PocketDroidSetupApp {
         note.gridy++;
         storageNotes.add(freeSpaceStatus, note);
         note.gridy++;
-        JLabel noteText = label("Keep at least 12 GB free. Android starts with an 8 GB persistent data image inside the selected dynamic VHDX; the image is stored outside Minecraft worlds.");
+        JLabel noteText = label("Keep at least 20 GB free on the selected drive. The Android ISO is stored alongside a dynamic VHDX containing an 8 GB persistent data image.");
         noteText.setForeground(new java.awt.Color(166, 181, 205));
         storageNotes.add(noteText, note);
         storagePanel.add(storageNotes, BorderLayout.SOUTH);
@@ -388,8 +388,26 @@ public final class PocketDroidSetupApp {
                 throw new IOException("The Android 17 ISO contains an unexpected initrd size.");
             }
 
-            String virtualSize = selectedDiskSize();
+            // The ISO is also copied into the VHDX, and the VHDX contains an 8 GB
+            // userdata image. Check the remaining host-drive space after the ISO
+            // download, before asking Windows to mount or format anything.
+            long requestedDataBytes = 8L * 1024L * 1024L * 1024L;
             Path disk = dataFolder.resolve("android17-storage.vhdx");
+            long isoBytes = Files.size(iso);
+            long existingVhdxBytes = Files.exists(disk) ? Files.size(disk) : 0L;
+            long vhdxPayloadBytes = Math.addExact(isoBytes, requestedDataBytes);
+            long requiredAdditionalBytes = Math.max(0L, vhdxPayloadBytes - existingVhdxBytes)
+                    + 1024L * 1024L * 1024L;
+            long freeAfterDownload = Files.getFileStore(dataFolder).getUsableSpace();
+            if (freeAfterDownload < requiredAdditionalBytes) {
+                throw new IOException("Not enough free space to prepare Android 17 storage. "
+                        + "This drive needs about " + formatBytes(requiredAdditionalBytes)
+                        + " free for the VHDX data and safety margin, but only "
+                        + formatBytes(freeAfterDownload) + " is available. Choose a folder on a drive "
+                        + "with more free space or free up space, then try again. Existing Android data was not changed.");
+            }
+
+            String virtualSize = selectedDiskSize();
             if (!Files.exists(disk)) {
                 appendLog("Creating a dynamic VHDX for the Android 17 image and persistent data…");
                 runCommand(List.of(qemuImg.toString(), "create", "-f", "vhdx", disk.toString(), virtualSize),
@@ -398,9 +416,7 @@ public final class PocketDroidSetupApp {
                 appendLog("Existing Android 17 VHDX found. Its persistent user data will be preserved.");
             }
 
-            // LineageOS PC uses an 8 GB default for its persistent live-data image.
             // Keep the VHDX dynamically allocated rather than reserving its whole virtual limit.
-            long requestedDataBytes = 8L * 1024L * 1024L * 1024L;
             preparePersistentMedia(disk, iso, pcx, requestedDataBytes);
 
             Properties config = new Properties();
@@ -823,18 +839,30 @@ public final class PocketDroidSetupApp {
                 psLiteral(logPath.toString()), requestedDataBytes);
         Files.writeString(scriptPath, script, java.nio.charset.StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        Files.deleteIfExists(logPath);
 
-        String childArgs = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath.toString() + "\"";
-        String command = "$child = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList "
-                + psLiteral(childArgs) + "; if ($null -eq $child) { exit 1 }; exit $child.ExitCode";
+        // Use -EncodedCommand for the elevated child so paths containing spaces,
+        // apostrophes or non-ASCII characters cannot be split by Start-Process.
+        String childScript = "& " + psLiteral(scriptPath.toString());
+        String encodedChildScript = Base64.getEncoder().encodeToString(
+                childScript.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
+        String childArgs = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encodedChildScript;
+        String command = "$ErrorActionPreference = 'Stop'; try { "
+                + "$child = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru "
+                + "-WindowStyle Hidden -ArgumentList " + psLiteral(childArgs)
+                + " -ErrorAction Stop; if ($null -eq $child) { exit 1 }; exit $child.ExitCode "
+                + "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }";
         appendLog("Windows will ask permission to prepare the Android 17 VHDX storage drive.");
         try {
             runCommand(List.of("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command),
                     Duration.ofMinutes(20), this::appendLog);
         } catch (Exception exception) {
-            if (Files.isRegularFile(logPath)) appendLog(Files.readString(logPath));
-            throw new IOException("Could not prepare Android 17 storage. Close Minecraft and approve the Windows permission prompt. "
-                    + safeMessage(exception), exception);
+            String scriptDetail = Files.isRegularFile(logPath) ? Files.readString(logPath).trim() : "";
+            if (!scriptDetail.isBlank()) appendLog(scriptDetail);
+            String detail = scriptDetail.isBlank() ? safeMessage(exception)
+                    : scriptDetail + " (" + safeMessage(exception) + ")";
+            throw new IOException("Could not prepare Android 17 storage. " + detail
+                    + " Approve the Windows permission prompt if one appears.", exception);
         }
         if (Files.isRegularFile(logPath)) appendLog(Files.readString(logPath));
     }
