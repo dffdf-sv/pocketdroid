@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.19";
+    private static final String VERSION = "1.3.20";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -383,11 +383,17 @@ public final class PocketDroidSetupApp {
                 appendLog("Android 17 ISO checksum verified.");
             }
 
-            Path kernel = dataFolder.resolve("lineage-pc-kernel");
-            Path initrd = dataFolder.resolve("lineage-pc-initrd.img");
+            // QEMU maps the kernel and initrd while Android is running. Never
+            // overwrite the stable filenames from an earlier Setup run: a mapped
+            // initrd causes Windows ERROR_USER_MAPPED_FILE. Tie boot files to the
+            // verified ISO checksum so new versions use new paths and old VMs keep
+            // their original files until they have stopped.
+            String bootImageId = checksum.substring(0, 12);
+            Path kernelBase = dataFolder.resolve("lineage-pc-kernel-" + bootImageId + ".img");
+            Path initrdBase = dataFolder.resolve("lineage-pc-initrd-" + bootImageId + ".img");
+            Path kernel = extractIsoFile(iso, "lineage/kernel", kernelBase);
+            Path initrd = extractIsoFile(iso, "lineage/initrd.img", initrdBase);
             Path pcx = dataFolder.resolve("android17-userdata.pcx");
-            extractIsoFile(iso, "lineage/kernel", kernel);
-            extractIsoFile(iso, "lineage/initrd.img", initrd);
             extractInitrdFile(initrd, "persist/userdata.pcx", pcx);
             if (Files.size(kernel) < 1024L * 1024L || Files.size(kernel) > 256L * 1024L * 1024L) {
                 throw new IOException("The Android 17 ISO contains an unexpected kernel size.");
@@ -612,7 +618,7 @@ public final class PocketDroidSetupApp {
         throw new IOException("Android 17 ISO is missing /lineage/" + wanted + ".");
     }
 
-    private static void extractIsoFile(Path isoPath, String path, Path destination) throws IOException {
+    private static Path extractIsoFile(Path isoPath, String path, Path destination) throws IOException {
         try (RandomAccessFile iso = new RandomAccessFile(isoPath.toFile(), "r")) {
             if (iso.length() < 17L * 2048L) throw new IOException("The Android 17 ISO is too small to be valid.");
             byte[] descriptor = new byte[2048];
@@ -632,10 +638,24 @@ public final class PocketDroidSetupApp {
             long size = current.size();
             if (size <= 0 || offset < 0 || offset + size > iso.length()) throw new IOException("Invalid ISO file extent: " + path);
             if (size > 2L * 1024L * 1024L * 1024L) throw new IOException("Android boot file is unexpectedly large.");
-            Files.createDirectories(destination.toAbsolutePath().getParent());
+
+            // Reuse a complete extraction for this exact, SHA-256-verified ISO.
+            // Never truncate an existing boot file: Windows may have it memory
+            // mapped by a still-running QEMU process from a previous Minecraft
+            // session. If the old file is incomplete, write a fresh unique sibling.
+            Path outputPath = destination.toAbsolutePath().normalize();
+            if (Files.isRegularFile(outputPath) && Files.size(outputPath) == size) return outputPath;
+            if (Files.exists(outputPath)) {
+                String filename = outputPath.getFileName().toString();
+                int extension = filename.lastIndexOf('.');
+                String stem = extension > 0 ? filename.substring(0, extension) : filename;
+                String suffix = extension > 0 ? filename.substring(extension) : "";
+                outputPath = outputPath.resolveSibling(stem + "-" + java.util.UUID.randomUUID() + suffix);
+            }
+            Files.createDirectories(outputPath.getParent());
             iso.seek(offset);
-            try (var output = Files.newOutputStream(destination, StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+            try (var output = Files.newOutputStream(outputPath, StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE)) {
                 byte[] buffer = new byte[1024 * 1024];
                 long remaining = size;
                 while (remaining > 0) {
@@ -645,6 +665,7 @@ public final class PocketDroidSetupApp {
                     remaining -= count;
                 }
             }
+            return outputPath;
         } catch (ArithmeticException exception) {
             throw new IOException("The Android 17 ISO contains an invalid file offset.", exception);
         }
