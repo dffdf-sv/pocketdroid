@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.24";
+    private static final String VERSION = "1.3.25";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -791,6 +791,7 @@ public final class PocketDroidSetupApp {
                 $RequestedDataBytes = [long]%d
                 $MaximumSizeMb = [long]%d
                 $mountedByUs = $false
+                $stage = 'initialize storage preparation'
                 try {
                     if (-not (Test-Path -LiteralPath $ImagePath)) {
                         $diskpartFile = Join-Path $env:TEMP ('pocketdroid-vhdx-' + [guid]::NewGuid().ToString('N') + '.txt')
@@ -853,9 +854,11 @@ public final class PocketDroidSetupApp {
                         }
                     }
 
+                    $stage = 'mount the Android 17 VHDX'
                     Mount-DiskImage -ImagePath $ImagePath -StorageType VHDX -ErrorAction Stop | Out-Null
                     $mountedByUs = $true
 
+                    $stage = 'locate the mounted VHDX disk'
                     # Windows can report a successful VHDX mount before the
                     # Storage provider has published its disk number. Wait for
                     # a numeric number so DiskPart never receives "select disk ".
@@ -884,13 +887,10 @@ public final class PocketDroidSetupApp {
                     if ($disk.IsReadOnly) { Set-Disk -Number $diskNumber -IsReadOnly $false -ErrorAction Stop }
 
                     # Use Windows Storage cmdlets for partition discovery and management.
-                    # This avoids fragile DiskPart SELECT DISK scripts while targeting
-                    # only the disk image mounted by this Setup run.
-                    $usedLetters = @(Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object { [string]$_.DriveLetter })
-                    $availableLetter = @('R','S','T','U','V','W','X','Y','Z','F','G','H','I','J','K','L','M','N','O','P','Q') |
-                        Where-Object { $usedLetters -notcontains $_ } | Select-Object -First 1
-                    if (-not $availableLetter) { throw 'No free drive letter is available for Android 17 storage.' }
-
+                    # Create the partition without asking Windows to claim a drive letter.
+                    # Drive-letter assignment is done separately after querying every
+                    # partition, volume, filesystem PSDrive and mounted logical drive.
+                    $stage = 'inspect the Android data partition'
                     $partition = Get-Partition -DiskNumber $diskNumber -ErrorAction SilentlyContinue |
                         Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
                     $partitionExisted = $null -ne $partition
@@ -900,18 +900,67 @@ public final class PocketDroidSetupApp {
                     if (-not $partitionExisted) {
                         # A brand-new VHDX is RAW. Initialize only this mounted VHDX.
                         if ([string]$disk.PartitionStyle -eq 'RAW') {
+                            $stage = 'initialize the new VHDX partition table'
                             Initialize-Disk -Number $diskNumber -PartitionStyle GPT -ErrorAction Stop | Out-Null
                         }
-                        $partition = New-Partition -DiskNumber $diskNumber -UseMaximumSize -DriveLetter $availableLetter -ErrorAction Stop
+                        $stage = 'create the Android data partition'
+                        $partition = New-Partition -DiskNumber $diskNumber -UseMaximumSize -ErrorAction Stop
                         $partitionNumber = [int]$partition.PartitionNumber
-                        $driveLetter = [string]$partition.DriveLetter
-                        Format-Volume -Partition $partition -FileSystem exFAT -AllocationUnitSize 131072 -NewFileSystemLabel 'LINEAGE' -Confirm:$false -Force -ErrorAction Stop | Out-Null
-                        [System.IO.File]::AppendAllText($LogPath, 'Created and formatted the Android 17 data partition with Windows Storage cmdlets.' + [Environment]::NewLine)
-                    } else {
-                        if ([string]::IsNullOrWhiteSpace($driveLetter)) {
-                            Set-Partition -DiskNumber $diskNumber -PartitionNumber $partitionNumber -NewDriveLetter $availableLetter -ErrorAction Stop
-                            $partition = Get-Partition -DiskNumber $diskNumber -PartitionNumber $partitionNumber -ErrorAction Stop
-                            $driveLetter = [string]$partition.DriveLetter
+                        $driveLetter = ''
+                        [System.IO.File]::AppendAllText($LogPath, 'Created the Android 17 data partition without assigning a drive letter.' + [Environment]::NewLine)
+                    }
+
+                    if ([string]::IsNullOrWhiteSpace($driveLetter)) {
+                        $stage = 'assign a free drive letter to the Android data partition'
+                        $candidateLetters = @('R','S','T','U','V','W','X','Y','Z','F','G','H','I','J','K','L','M','N','O','P','Q')
+                        $assignedDriveLetter = $false
+                        foreach ($candidateLetter in $candidateLetters) {
+                            # A drive letter can be reserved by a mount point or another
+                            # provider even when Get-Volume does not list it. Check all
+                            # Windows views immediately before attempting the assignment.
+                            $usedLetters = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                            foreach ($mountedPartition in @(Get-Partition -ErrorAction SilentlyContinue)) {
+                                if ($mountedPartition.DriveLetter) { [void]$usedLetters.Add([string]$mountedPartition.DriveLetter) }
+                            }
+                            foreach ($mountedVolume in @(Get-Volume -ErrorAction SilentlyContinue)) {
+                                if ($mountedVolume.DriveLetter) { [void]$usedLetters.Add([string]$mountedVolume.DriveLetter) }
+                            }
+                            foreach ($fileSystemDrive in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+                                if ([string]$fileSystemDrive.Name -match '^[A-Za-z]$') { [void]$usedLetters.Add([string]$fileSystemDrive.Name) }
+                            }
+                            foreach ($logicalDrive in [System.IO.DriveInfo]::GetDrives()) {
+                                if ($logicalDrive.Name -match '^([A-Za-z]):\\') { [void]$usedLetters.Add($Matches[1]) }
+                            }
+                            if ($usedLetters.Contains([string]$candidateLetter)) { continue }
+
+                            try {
+                                Set-Partition -DiskNumber $diskNumber -PartitionNumber $partitionNumber -NewDriveLetter $candidateLetter -ErrorAction Stop
+                                $partition = Get-Partition -DiskNumber $diskNumber -PartitionNumber $partitionNumber -ErrorAction Stop
+                                $driveLetter = [string]$partition.DriveLetter
+                                if ($driveLetter -ieq $candidateLetter) {
+                                    $assignedDriveLetter = $true
+                                    [System.IO.File]::AppendAllText($LogPath, 'Assigned Android 17 storage to ' + $driveLetter + ': after checking Windows drive-letter reservations.' + [Environment]::NewLine)
+                                    break
+                                }
+                                $driveLetter = ''
+                            } catch {
+                                $assignmentMessage = [string]$_.Exception.Message
+                                if ($assignmentMessage -match '(?i)(requested access path is already in use|access path.*already in use|drive letter.*already.*use)') {
+                                    [System.IO.File]::AppendAllText($LogPath, 'Windows reports ' + $candidateLetter + ': is already in use; trying another letter.' + [Environment]::NewLine)
+                                    $partition = Get-Partition -DiskNumber $diskNumber -PartitionNumber $partitionNumber -ErrorAction Stop
+                                    $driveLetter = [string]$partition.DriveLetter
+                                    if ($driveLetter -ieq $candidateLetter) {
+                                        $assignedDriveLetter = $true
+                                        break
+                                    }
+                                    $driveLetter = ''
+                                    continue
+                                }
+                                throw
+                            }
+                        }
+                        if (-not $assignedDriveLetter -or [string]::IsNullOrWhiteSpace($driveLetter)) {
+                            throw 'Windows could not assign a free drive letter to Android 17 storage. No existing partition or Android data was formatted.'
                         }
                     }
 
@@ -924,6 +973,7 @@ public final class PocketDroidSetupApp {
                         throw ('The existing Android 17 storage uses ' + $existingFileSystem + ', not exFAT. It was not reformatted to protect your data.')
                     }
 
+                    $stage = 'verify or format the Android data filesystem'
                     $fsInfoOutput = & "$env:SystemRoot\\System32\\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
                     $fsInfoExitCode = $LASTEXITCODE
                     $fsInfoText = ($fsInfoOutput | Out-String)
@@ -951,6 +1001,7 @@ public final class PocketDroidSetupApp {
                         throw ('Windows did not expose the formatted exFAT Android 17 volume at ' + $driveRoot + '. ' + $fsInfoText.Trim())
                     }
 
+                    $stage = 'create the persistent Android userdata image'
                     $persistDirectory = Join-Path $volumeRoot 'LineageOS'
                     New-Item -ItemType Directory -Path $persistDirectory -Force | Out-Null
                     $userdataPath = Join-Path $persistDirectory 'userdata.img'
@@ -989,7 +1040,7 @@ public final class PocketDroidSetupApp {
                     }
                     [System.IO.File]::WriteAllText($LogPath, 'Android 17 ISO and persistent userdata are ready on ' + $volumeRoot)
                 } catch {
-                    [System.IO.File]::WriteAllText($LogPath, 'ERROR: ' + $_.Exception.Message)
+                    [System.IO.File]::WriteAllText($LogPath, 'ERROR during ' + $stage + ': ' + $_.Exception.Message)
                     if ($mountedByUs) { Dismount-DiskImage -ImagePath $ImagePath -ErrorAction SilentlyContinue }
                     exit 1
                 }
