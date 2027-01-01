@@ -844,7 +844,7 @@ public final class PocketDroidSetupApp {
         // Use -EncodedCommand for the elevated child so paths containing spaces,
         // apostrophes or non-ASCII characters cannot be split by Start-Process.
         String childScript = "& " + psLiteral(scriptPath.toString());
-        String encodedChildScript = Base64.getEncoder().encodeToString(
+        String encodedChildScript = java.util.Base64.getEncoder().encodeToString(
                 childScript.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
         String childArgs = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encodedChildScript;
         String command = "$ErrorActionPreference = 'Stop'; try { "
