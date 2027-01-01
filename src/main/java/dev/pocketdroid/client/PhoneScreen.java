@@ -44,6 +44,7 @@ public final class PhoneScreen extends Screen {
     private String calculatorInput = "";
     private String calculatorResult = "";
     private boolean faceTimeInputFocused;
+    private int mirrorButtonMask;
     private float uiScale = 1.0F;
     private int phoneLeft;
     private int phoneTop;
@@ -284,19 +285,22 @@ public final class PhoneScreen extends Screen {
 
 
     private void updateMirrorBounds(PocketDroidEngine.Frame frame) {
-        // Fill the portrait glass completely. The QEMU EDID requests 480x854;
-        // this also fills the installer menu if its bootloader temporarily uses 4:3.
-        mirrorRenderLeft = 14;
-        mirrorRenderTop = 30;
-        mirrorRenderWidth = 312;
-        mirrorRenderHeight = 580;
+        // Fit the complete guest framebuffer inside the portrait glass. Never crop
+        // or distort Android when the guest changes resolution or orientation.
+        float scale = Math.min(312.0F / Math.max(1, frame.width()), 580.0F / Math.max(1, frame.height()));
+        mirrorRenderWidth = Math.max(1, Math.round(frame.width() * scale));
+        mirrorRenderHeight = Math.max(1, Math.round(frame.height() * scale));
+        mirrorRenderLeft = 14 + (312 - mirrorRenderWidth) / 2;
+        mirrorRenderTop = 30 + (580 - mirrorRenderHeight) / 2;
     }
 
     private void updateLandscapeMirrorBounds(PocketDroidEngine.Frame frame) {
-        landscapeRenderLeft = 30;
-        landscapeRenderTop = 10;
-        landscapeRenderWidth = 600;
-        landscapeRenderHeight = 320;
+        // Same aspect-preserving fit for landscape; keep the entire desktop visible.
+        float scale = Math.min(600.0F / Math.max(1, frame.width()), 320.0F / Math.max(1, frame.height()));
+        landscapeRenderWidth = Math.max(1, Math.round(frame.width() * scale));
+        landscapeRenderHeight = Math.max(1, Math.round(frame.height() * scale));
+        landscapeRenderLeft = 30 + (600 - landscapeRenderWidth) / 2;
+        landscapeRenderTop = 10 + (320 - landscapeRenderHeight) / 2;
     }
 
     private void renderApp(GuiGraphics g) {
@@ -583,7 +587,8 @@ public final class PhoneScreen extends Screen {
                             landscapeRenderWidth, landscapeRenderHeight)) {
                         float xFraction = (localX - landscapeRenderLeft) / (float) landscapeRenderWidth;
                         float yFraction = (localY - landscapeRenderTop) / (float) landscapeRenderHeight;
-                        PocketDroidEngine.clickNormalized(xFraction, yFraction);
+                        mirrorButtonMask = 1;
+                        PocketDroidEngine.pointerNormalized(xFraction, yFraction, mirrorButtonMask);
                     }
                 } else {
                     updateMirrorBounds(frame);
@@ -591,7 +596,8 @@ public final class PhoneScreen extends Screen {
                             mirrorRenderWidth, mirrorRenderHeight)) {
                         float xFraction = (localX - mirrorRenderLeft) / (float) mirrorRenderWidth;
                         float yFraction = (localY - mirrorRenderTop) / (float) mirrorRenderHeight;
-                        PocketDroidEngine.clickNormalized(xFraction, yFraction);
+                        mirrorButtonMask = 1;
+                        PocketDroidEngine.pointerNormalized(xFraction, yFraction, mirrorButtonMask);
                     }
                 }
             }
@@ -645,6 +651,65 @@ public final class PhoneScreen extends Screen {
         }
         if (page == Page.CALCULATOR) handleCalculatorClick(mouseX, mouseY);
         return true;
+    }
+
+    private boolean forwardMirrorPointer(double mouseX, double mouseY, int buttonMask) {
+        if (page != Page.MIRROR) return false;
+        PocketDroidEngine.Frame frame = PocketDroidEngine.latestFrame();
+        if (frame == null) return false;
+        int localX = (int) ((mouseX - phoneLeft) / uiScale);
+        int localY = (int) ((mouseY - phoneTop) / uiScale);
+        boolean landscape = landscapeMirrorMode;
+        int left, top, width, height;
+        if (landscape) {
+            updateLandscapeMirrorBounds(frame);
+            left = landscapeRenderLeft; top = landscapeRenderTop;
+            width = landscapeRenderWidth; height = landscapeRenderHeight;
+        } else {
+            updateMirrorBounds(frame);
+            left = mirrorRenderLeft; top = mirrorRenderTop;
+            width = mirrorRenderWidth; height = mirrorRenderHeight;
+        }
+        if (localX < left || localX >= left + width || localY < top || localY >= top + height) return false;
+        float x = (localX - left) / (float) width;
+        float y = (localY - top) / (float) height;
+        PocketDroidEngine.pointerNormalized(x, y, buttonMask);
+        return true;
+    }
+
+    @Override
+    public void mouseMoved(double mouseX, double mouseY) {
+        if (page == Page.MIRROR && PocketDroidEngine.latestFrame() != null) {
+            forwardMirrorPointer(mouseX, mouseY, mirrorButtonMask);
+        }
+        super.mouseMoved(mouseX, mouseY);
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+        if (page == Page.MIRROR && PocketDroidEngine.latestFrame() != null) {
+            if (forwardMirrorPointer(event.x(), event.y(), mirrorButtonMask)) return true;
+        }
+        return super.mouseDragged(event, dragX, dragY);
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent event) {
+        if (page == Page.MIRROR && mirrorButtonMask != 0) {
+            forwardMirrorPointer(event.x(), event.y(), 0);
+            mirrorButtonMask = 0;
+            return true;
+        }
+        return super.mouseReleased(event);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (page == Page.MIRROR && forwardMirrorPointer(mouseX, mouseY, 0)) {
+            PocketDroidEngine.scrollNormalized(scrollY);
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     private void handleCalculatorClick(double mouseX, double mouseY) {
