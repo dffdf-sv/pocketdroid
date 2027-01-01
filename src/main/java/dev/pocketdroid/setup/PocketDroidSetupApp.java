@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.13";
+    private static final String VERSION = "1.3.14";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -837,42 +837,64 @@ public final class PocketDroidSetupApp {
                         throw ('Windows attached Android 17 storage but its drive letter was not visible after 10 seconds. Disk number: ' + $disk.Number)
                     }
 
-                    # Query volumes by drive letter, not by MSFT_Partition association.
-                    # Some Windows Storage providers fail Get-Volume -Partition for a
-                    # freshly attached VHDX even after its drive letter is assigned.
+                    # Avoid the Storage provider's MSFT_Partition -> MSFT_Volume
+                    # association entirely. fsutil reads the mounted filesystem
+                    # directly and DiskPart can format a new/partially-created RAW
+                    # partition even when Windows has not published an MSFT_Volume.
                     $driveLetter = [string]$partition.DriveLetter
                     if ([string]::IsNullOrWhiteSpace($driveLetter)) {
                         throw 'Windows assigned no drive letter to the Android 17 storage partition.'
                     }
+                    $driveRoot = $driveLetter + ':'
+                    $volumeRoot = $driveRoot + [char]92
 
-                    $volume = $null
+                    $fsInfoOutput = & "$env:SystemRoot\System32\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
+                    $fsInfoExitCode = $LASTEXITCODE
+                    $fsInfoText = ($fsInfoOutput | Out-String)
+                    if ($fsInfoExitCode -eq 0) {
+                        if ($fsInfoText -notmatch '(?im)File System Name\s*:\s*exFAT') {
+                            throw ('The existing Android 17 storage volume is not exFAT. It was not reformatted to protect your data. ' + $fsInfoText.Trim())
+                        }
+                        [System.IO.File]::AppendAllText($LogPath, 'Existing exFAT Android 17 volume detected; preserving it.' + [Environment]::NewLine)
+                    } else {
+                        # This also recovers a VHDX left between partition creation
+                        # and formatting by an earlier Setup version.
+                        $diskpartFile = Join-Path $env:TEMP ('pocketdroid-format-' + [guid]::NewGuid().ToString('N') + '.txt')
+                        $diskpartCommands = @(
+                            'select disk ' + $disk.Number,
+                            'select partition ' + $partition.PartitionNumber,
+                            'format fs=exfat unit=131072 quick label=LINEAGE',
+                            'exit'
+                        )
+                        [System.IO.File]::WriteAllLines($diskpartFile, $diskpartCommands, [System.Text.Encoding]::ASCII)
+                        $diskpartOutput = & "$env:SystemRoot\System32\diskpart.exe" /s $diskpartFile 2>&1
+                        $diskpartExitCode = $LASTEXITCODE
+                        $diskpartText = ($diskpartOutput | Out-String)
+                        Remove-Item -LiteralPath $diskpartFile -Force -ErrorAction SilentlyContinue
+                        if ($diskpartExitCode -ne 0 -or $diskpartText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error|error occurred|format failed)') {
+                            throw ('Windows could not format the new Android 17 partition: ' + $diskpartText.Trim())
+                        }
+                    }
+
+                    # Verify exFAT directly through fsutil after formatting. Retry
+                    # while Windows publishes the newly mounted filesystem.
+                    $filesystemReady = $false
                     for ($attempt = 0; $attempt -lt 20; $attempt++) {
-                        $volume = Get-Volume -DriveLetter $driveLetter -ErrorAction SilentlyContinue
-                        if ($volume) { break }
+                        $fsInfoOutput = & "$env:SystemRoot\System32\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
+                        $fsInfoExitCode = $LASTEXITCODE
+                        $fsInfoText = ($fsInfoOutput | Out-String)
+                        if ($fsInfoExitCode -eq 0) {
+                            if ($fsInfoText -match '(?im)File System Name\s*:\s*exFAT') {
+                                $filesystemReady = $true
+                                break
+                            }
+                            throw ('The Android 17 storage volume ' + $driveRoot + ' uses an unexpected filesystem. ' + $fsInfoText.Trim())
+                        }
                         Start-Sleep -Milliseconds 500
                     }
-                    if (-not $volume) {
-                        throw ('Windows assigned ' + $driveLetter + ': but did not publish its volume after 10 seconds. The VHDX is preserved; retry preparation.')
+                    if (-not $filesystemReady) {
+                        throw ('Windows did not publish the exFAT Android 17 volume on ' + $driveRoot + ' after formatting. The VHDX is preserved.')
                     }
-
-                    if ($needsFormat -or $volume.FileSystem -eq 'RAW' -or [string]::IsNullOrWhiteSpace([string]$volume.FileSystem)) {
-                        Format-Volume -DriveLetter $driveLetter -FileSystem exFAT -NewFileSystemLabel 'LINEAGE' -AllocationUnitSize 131072 -Confirm:$false -Force -ErrorAction Stop | Out-Null
-                    } elseif ($volume.FileSystem -ne 'exFAT') {
-                        throw ('The existing Android 17 storage volume uses ' + $volume.FileSystem + ', not exFAT. It was not reformatted to protect your data.')
-                    }
-
-                    # Re-query by drive letter after formatting; never use the
-                    # partition-to-volume CIM association on this path.
-                    $volume = $null
-                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-                        $volume = Get-Volume -DriveLetter $driveLetter -ErrorAction SilentlyContinue
-                        if ($volume -and $volume.FileSystem -eq 'exFAT') { break }
-                        Start-Sleep -Milliseconds 500
-                    }
-                    if (-not $volume -or $volume.FileSystem -ne 'exFAT') {
-                        throw ('The Android 17 volume ' + $driveLetter + ': did not become ready as exFAT after formatting. The VHDX is preserved.')
-                    }
-                    $volumeRoot = "$($driveLetter):\"
                     $isoDestination = Join-Path $volumeRoot 'lineage-pc.iso'
                     Copy-Item -LiteralPath $IsoPath -Destination $isoDestination -Force
                     $persistDirectory = Join-Path $volumeRoot 'LineageOS'
