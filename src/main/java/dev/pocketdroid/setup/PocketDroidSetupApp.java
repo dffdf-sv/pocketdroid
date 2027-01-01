@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.10";
+    private static final String VERSION = "1.3.11";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -355,15 +355,23 @@ public final class PocketDroidSetupApp {
 
             Path dataFolder = Path.of(folderField.getText().trim()).toAbsolutePath().normalize();
             Files.createDirectories(dataFolder);
-            long free = Files.getFileStore(dataFolder).getUsableSpace();
-            if (free < 12L * 1024L * 1024L * 1024L) {
-                throw new IOException("At least 12 GB free is required to download Android 17 and prepare persistent storage.");
-            }
 
             Path iso = dataFolder.resolve("lineage-pc-android17.iso");
             String checksum = fetchAndroid17Checksum();
-            if (Files.isRegularFile(iso) && Files.size(iso) >= MIN_ISO_BYTES
-                    && checksum.equalsIgnoreCase(sha256(iso))) {
+            boolean existingIsoIsValid = Files.isRegularFile(iso) && Files.size(iso) >= MIN_ISO_BYTES
+                    && checksum.equalsIgnoreCase(sha256(iso));
+            long freeBeforeImage = Files.getFileStore(dataFolder).getUsableSpace();
+            long minimumFreeBeforeImage = existingIsoIsValid
+                    ? 12L * 1024L * 1024L * 1024L
+                    : 15L * 1024L * 1024L * 1024L;
+            if (freeBeforeImage < minimumFreeBeforeImage) {
+                throw new IOException("Not enough free space to prepare Android 17. "
+                        + "Keep at least " + formatBytes(minimumFreeBeforeImage)
+                        + (existingIsoIsValid ? " free with the Android ISO already downloaded. "
+                           : " free before the first download (the ISO is about 3 GB). ")
+                        + "Choose a folder on a drive with more free space or free up space.");
+            }
+            if (existingIsoIsValid) {
                 appendLog("Existing Android 17 ISO passed its SHA-256 checksum.");
             } else {
                 Files.deleteIfExists(iso);
@@ -392,7 +400,11 @@ public final class PocketDroidSetupApp {
             // userdata image. Check the remaining host-drive space after the ISO
             // download, before asking Windows to mount or format anything.
             long requestedDataBytes = 8L * 1024L * 1024L * 1024L;
-            Path disk = dataFolder.resolve("android17-storage.vhdx");
+            // Preserve old qemu-img VHDX files: its Windows backend marks them as
+            // NTFS sparse files, which Windows Mount-DiskImage refuses to attach.
+            Path legacyDisk = dataFolder.resolve("android17-storage.vhdx");
+            Path windowsDisk = dataFolder.resolve("android17-storage-windows.vhdx");
+            Path disk = Files.exists(windowsDisk) || Files.exists(legacyDisk) ? windowsDisk : legacyDisk;
             long isoBytes = Files.size(iso);
             long existingVhdxBytes = Files.exists(disk) ? Files.size(disk) : 0L;
             long vhdxPayloadBytes = Math.addExact(isoBytes, requestedDataBytes);
@@ -408,15 +420,15 @@ public final class PocketDroidSetupApp {
             }
 
             String virtualSize = selectedDiskSize();
-            if (!Files.exists(disk)) {
-                appendLog("Creating a dynamic VHDX for the Android 17 image and persistent data…");
-                runCommand(List.of(qemuImg.toString(), "create", "-f", "vhdx", disk.toString(), virtualSize),
-                        Duration.ofMinutes(2), this::appendLog);
+            if (Files.exists(legacyDisk) && disk.equals(windowsDisk) && !Files.exists(windowsDisk)) {
+                appendLog("Preserving the previous QEMU-created VHDX. Creating a Windows-compatible replacement alongside it.");
+            } else if (Files.exists(disk)) {
+                appendLog("Existing Windows-compatible Android 17 VHDX found. Its persistent user data will be preserved.");
             } else {
-                appendLog("Existing Android 17 VHDX found. Its persistent user data will be preserved.");
+                appendLog("Creating a Windows-native expandable VHDX without the NTFS sparse-file flag…");
             }
 
-            // Keep the VHDX dynamically allocated rather than reserving its whole virtual limit.
+            // Windows DiskPart creates a dynamic VHDX that can be attached through Mount-DiskImage.
             preparePersistentMedia(disk, iso, pcx, requestedDataBytes);
 
             Properties config = new Properties();
@@ -757,8 +769,34 @@ public final class PocketDroidSetupApp {
                 $PcxPath = %s
                 $LogPath = %s
                 $RequestedDataBytes = [long]%d
+                $MaximumSizeMb = [long]%d
                 $mountedByUs = $false
                 try {
+                    if (-not (Test-Path -LiteralPath $ImagePath)) {
+                        $diskpartFile = Join-Path $env:TEMP ('pocketdroid-vhdx-' + [guid]::NewGuid().ToString('N') + '.txt')
+                        $diskpartCommand = 'create vdisk file="' + $ImagePath + '" maximum=' + $MaximumSizeMb + ' type=expandable'
+                        [System.IO.File]::WriteAllLines($diskpartFile, @($diskpartCommand, 'exit'), [System.Text.Encoding]::ASCII)
+                        $diskpartOutput = & "$env:SystemRoot\System32\diskpart.exe" /s $diskpartFile 2>&1
+                        $diskpartExitCode = $LASTEXITCODE
+                        $diskpartText = ($diskpartOutput | Out-String)
+                        Remove-Item -LiteralPath $diskpartFile -Force -ErrorAction SilentlyContinue
+                        if ($diskpartExitCode -ne 0 -or $diskpartText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error|error occurred)') {
+                            throw ('Windows could not create the expandable VHDX: ' + $diskpartText.Trim())
+                        }
+                        if (-not (Test-Path -LiteralPath $ImagePath)) {
+                            throw ('DiskPart did not create the expected VHDX. Output: ' + $diskpartText.Trim())
+                        }
+                    }
+                    $attributes = [System.IO.File]::GetAttributes($ImagePath)
+                    if (($attributes -band [System.IO.FileAttributes]::SparseFile) -ne 0) {
+                        throw 'The VHDX is marked as a sparse NTFS file. Windows cannot mount it. Choose a normal, uncompressed folder and retry.'
+                    }
+                    if (($attributes -band [System.IO.FileAttributes]::Compressed) -ne 0) {
+                        throw 'The VHDX is stored in a compressed folder. Move the PocketDroid data folder to an uncompressed drive or folder.'
+                    }
+                    if (($attributes -band [System.IO.FileAttributes]::Encrypted) -ne 0) {
+                        throw 'The VHDX is stored in an EFS-encrypted folder. Move the PocketDroid data folder to a non-encrypted folder.'
+                    }
                     $image = Get-DiskImage -ImagePath $ImagePath -ErrorAction SilentlyContinue
                     if (-not $image -or -not $image.Attached) {
                         Mount-DiskImage -ImagePath $ImagePath -StorageType VHDX -ErrorAction Stop | Out-Null
@@ -836,7 +874,7 @@ public final class PocketDroidSetupApp {
                 if ($mountedByUs) { Dismount-DiskImage -ImagePath $ImagePath -ErrorAction Stop }
                 exit 0
                 """.formatted(psLiteral(vhdx.toString()), psLiteral(iso.toString()), psLiteral(pcx.toString()),
-                psLiteral(logPath.toString()), requestedDataBytes);
+                psLiteral(logPath.toString()), requestedDataBytes, selectedDiskSizeMb());
         Files.writeString(scriptPath, script, java.nio.charset.StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
         Files.deleteIfExists(logPath);
@@ -945,6 +983,15 @@ public final class PocketDroidSetupApp {
             case 2 -> "128G";
             case 3 -> "256G";
             default -> "64G";
+        };
+    }
+
+    private int selectedDiskSizeMb() {
+        return switch (diskSize.getSelectedIndex()) {
+            case 0 -> 32 * 1024;
+            case 2 -> 128 * 1024;
+            case 3 -> 256 * 1024;
+            default -> 64 * 1024;
         };
     }
 
