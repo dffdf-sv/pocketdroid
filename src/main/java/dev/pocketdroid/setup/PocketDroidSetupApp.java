@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.26";
+    private static final String VERSION = "1.3.27";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -821,9 +821,30 @@ public final class PocketDroidSetupApp {
             writeNewcEntry(overlay, "init.rc", initBytes, 1);
             writeNewcEntry(overlay, "TRAILER!!!", new byte[0], 0);
             Files.createDirectories(destination.toAbsolutePath().getParent());
-            Files.copy(original, destination);
-            Files.write(destination, overlay.toByteArray(), StandardOpenOption.APPEND);
-            return destination;
+
+            // Setup is intentionally rerunnable. Reuse a complete overlay from an
+            // earlier run; if an incomplete file exists, select a fresh unique path
+            // instead of truncating a file that could still be mapped by QEMU.
+            if (Files.isRegularFile(destination) && Files.size(destination) > Files.size(original)) {
+                try (RandomAccessFile existing = new RandomAccessFile(destination.toFile(), "r")) {
+                    existing.seek(Files.size(original));
+                    byte[] magic = new byte[6];
+                    existing.readFully(magic);
+                    if ("070701".equals(new String(magic, java.nio.charset.StandardCharsets.US_ASCII))) {
+                        return destination;
+                    }
+                } catch (IOException ignored) {
+                    // Treat a partial/invalid overlay as unusable and leave it untouched.
+                }
+            }
+            Path outputPath = destination;
+            if (Files.exists(outputPath)) {
+                outputPath = outputPath.resolveSibling(
+                        outputPath.getFileName().toString().replace(".img", "-" + java.util.UUID.randomUUID() + ".img"));
+            }
+            Files.copy(original, outputPath);
+            Files.write(outputPath, overlay.toByteArray(), StandardOpenOption.APPEND);
+            return outputPath;
         } finally {
             Files.deleteIfExists(temporaryInitRc);
         }
