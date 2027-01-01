@@ -81,7 +81,10 @@ public final class PocketDroidEngine {
         try {
             EnginePaths enginePaths = paths();
             Properties config = loadConfig(enginePaths);
-            return Files.isRegularFile(configuredPath(config.getProperty(property, ""), fallback));
+            Path configured = "diskPath".equals(property)
+                    ? configuredDiskPath(config, enginePaths)
+                    : configuredPath(config.getProperty(property, ""), fallback);
+            return Files.isRegularFile(configured);
         } catch (IOException | RuntimeException exception) {
             return false;
         }
@@ -122,7 +125,7 @@ public final class PocketDroidEngine {
                     config.getProperty("isoPath", "")), paths.iso());
             Path kernel = configuredPath(config.getProperty("kernelPath", ""), paths.kernel());
             Path initrd = configuredPath(config.getProperty("initrdPath", ""), paths.initrd());
-            Path disk = configuredPath(config.getProperty("diskPath", ""), paths.disk());
+            Path disk = configuredDiskPath(config, paths);
             if (!Files.isRegularFile(iso) || !Files.isRegularFile(kernel)
                     || !Files.isRegularFile(initrd) || !Files.isRegularFile(disk)) {
                 status = "Android 17 is not prepared yet. Open PocketDroid Setup and choose Download Android 17 & Prepare.";
@@ -290,6 +293,43 @@ public final class PocketDroidEngine {
             }
         }
         return config;
+    }
+
+
+    /**
+     * Prefer the Windows-native replacement when an older setup config still
+     * points at the qemu-img VHDX. Setup keeps the legacy file intact, but a
+     * previous Windows mount can leave that file locked by System.
+     */
+    private static Path configuredDiskPath(Properties config, EnginePaths paths) throws IOException {
+        Path configured = configuredPath(config.getProperty("diskPath", ""), paths.disk());
+        String filename = configured.getFileName() == null ? "" : configured.getFileName().toString();
+        if (!"android17-storage.vhdx".equalsIgnoreCase(filename) && Files.isRegularFile(configured)) {
+            return configured;
+        }
+
+        Path configuredFolder = configured.getParent() == null ? paths.home() : configured.getParent();
+        String configuredDataFolder = config.getProperty("dataFolder", "");
+        Path dataFolder = configuredDataFolder == null || configuredDataFolder.isBlank()
+                ? configuredFolder : Path.of(configuredDataFolder.trim()).toAbsolutePath().normalize();
+        List<Path> candidates = List.of(
+                configuredFolder.resolve("android17-storage-windows.vhdx"),
+                dataFolder.resolve("android17-storage-windows.vhdx"),
+                paths.home().resolve("android17-storage-windows.vhdx")
+        );
+        for (Path candidate : candidates) {
+            if (Files.isRegularFile(candidate)) {
+                Path selected = candidate.toAbsolutePath().normalize();
+                if (!selected.equals(configured)) {
+                    config.setProperty("diskPath", selected.toString());
+                    try (var writer = Files.newBufferedWriter(paths.properties())) {
+                        config.store(writer, "PocketDroid configuration — Windows-compatible Android storage");
+                    }
+                }
+                return selected;
+            }
+        }
+        return configured;
     }
 
     private static Path configuredPath(String configured, Path fallback) {

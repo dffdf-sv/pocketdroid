@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.15";
+    private static final String VERSION = "1.3.16";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -797,12 +797,575 @@ public final class PocketDroidSetupApp {
                     if (($attributes -band [System.IO.FileAttributes]::Encrypted) -ne 0) {
                         throw 'The VHDX is stored in an EFS-encrypted folder. Move the PocketDroid data folder to a non-encrypted folder.'
                     }
-                    $image = Get-DiskImage -ImagePath $ImagePath -ErrorAction SilentlyContinue
-                    if (-not $image -or -not $image.Attached) {
-                        Mount-DiskImage -ImagePath $ImagePath -StorageType VHDX -ErrorAction Stop | Out-Null
-                        $mountedByUs = $true
+                    # The legacy disk may still be mounted by Windows after an
+                    # interrupted setup. Keep the image file, but release its stale
+                    # System mount before QEMU later opens it as a virtual disk.
+                    $LegacyImagePath = $ImagePath -replace 'android17-storage-windows\.vhdx
+                    if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+                    if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false }
+
+                    $needsFormat = $disk.PartitionStyle -eq 'RAW'
+                    if ($needsFormat) {
+                        Initialize-Disk -Number $disk.Number -PartitionStyle GPT -ErrorAction Stop | Out-Null
+                        $partition = New-Partition -DiskNumber $disk.Number -UseMaximumSize -ErrorAction Stop
+                    } else {
+                        $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
+                        if (-not $partition) { throw 'The existing Android 17 VHDX has no usable partition.' }
                     }
-                    $disk = Get-DiskImage -ImagePath $ImagePath | Get-Disk
+
+                    # Do not rely on -AssignDriveLetter: Windows can finish mounting the
+                    # VHDX before the Storage provider publishes the new letter. Assign
+                    # one explicitly, then re-query until the provider sees it.
+                    $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
+                    if (-not $partition) { throw 'Windows mounted the Android 17 VHDX but did not expose its data partition.' }
+                    if (-not $partition.DriveLetter) {
+                        $used = @(Get-Volume | Where-Object { $_.DriveLetter } | Select-Object -ExpandProperty DriveLetter)
+                        $available = @('R','S','T','U','V','W','X','Y','Z','F','G','H','I','J','K','L','M','N','O','P','Q') | Where-Object { $used -notcontains $_ } | Select-Object -First 1
+                        if (-not $available) { throw 'No free drive letter is available for the Android 17 storage volume.' }
+                        Set-Partition -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -NewDriveLetter $available -ErrorAction Stop | Out-Null
+                    }
+
+                    $partition = $null
+                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                        $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
+                        if ($partition -and $partition.DriveLetter) { break }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    if (-not $partition -or -not $partition.DriveLetter) {
+                        throw ('Windows attached Android 17 storage but its drive letter was not visible after 10 seconds. Disk number: ' + $disk.Number)
+                    }
+
+                    # Avoid the Storage provider's MSFT_Partition -> MSFT_Volume
+                    # association entirely. fsutil reads the mounted filesystem
+                    # directly and DiskPart can format a new/partially-created RAW
+                    # partition even when Windows has not published an MSFT_Volume.
+                    $driveLetter = [string]$partition.DriveLetter
+                    if ([string]::IsNullOrWhiteSpace($driveLetter)) {
+                        throw 'Windows assigned no drive letter to the Android 17 storage partition.'
+                    }
+                    $driveRoot = $driveLetter + ':'
+                    $volumeRoot = $driveRoot + [char]92
+
+                    $fsInfoOutput = & "$env:SystemRoot\\System32\\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
+                    $fsInfoExitCode = $LASTEXITCODE
+                    $fsInfoText = ($fsInfoOutput | Out-String)
+                    if ($fsInfoExitCode -eq 0) {
+                        if ($fsInfoText -notmatch '(?im)File System Name\\s*:\\s*exFAT') {
+                            throw ('The existing Android 17 storage volume is not exFAT. It was not reformatted to protect your data. ' + $fsInfoText.Trim())
+                        }
+                        [System.IO.File]::AppendAllText($LogPath, 'Existing exFAT Android 17 volume detected; preserving it.' + [Environment]::NewLine)
+                    } else {
+                        # This also recovers a VHDX left between partition creation
+                        # and formatting by an earlier Setup version.
+                        $diskpartFile = Join-Path $env:TEMP ('pocketdroid-format-' + [guid]::NewGuid().ToString('N') + '.txt')
+                        $diskpartCommands = @(
+                            'select disk ' + $disk.Number,
+                            'select partition ' + $partition.PartitionNumber,
+                            'format fs=exfat unit=131072 quick label=LINEAGE',
+                            'exit'
+                        )
+                        [System.IO.File]::WriteAllLines($diskpartFile, $diskpartCommands, [System.Text.Encoding]::ASCII)
+                        $diskpartOutput = & "$env:SystemRoot\\System32\\diskpart.exe" /s $diskpartFile 2>&1
+                        $diskpartExitCode = $LASTEXITCODE
+                        $diskpartText = ($diskpartOutput | Out-String)
+                        Remove-Item -LiteralPath $diskpartFile -Force -ErrorAction SilentlyContinue
+                        if ($diskpartExitCode -ne 0 -or $diskpartText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error|error occurred|format failed)') {
+                            throw ('Windows could not format the new Android 17 partition: ' + $diskpartText.Trim())
+                        }
+                    }
+
+                    # Verify exFAT directly through fsutil after formatting. Retry
+                    # while Windows publishes the newly mounted filesystem.
+                    $filesystemReady = $false
+                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                        $fsInfoOutput = & "$env:SystemRoot\\System32\\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
+                        $fsInfoExitCode = $LASTEXITCODE
+                        $fsInfoText = ($fsInfoOutput | Out-String)
+                        if ($fsInfoExitCode -eq 0) {
+                            if ($fsInfoText -match '(?im)File System Name\\s*:\\s*exFAT') {
+                                $filesystemReady = $true
+                                break
+                            }
+                            throw ('The Android 17 storage volume ' + $driveRoot + ' uses an unexpected filesystem. ' + $fsInfoText.Trim())
+                        }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    if (-not $filesystemReady) {
+                        throw ('Windows did not publish the exFAT Android 17 volume on ' + $driveRoot + ' after formatting. The VHDX is preserved.')
+                    }
+                    $isoDestination = Join-Path $volumeRoot 'lineage-pc.iso'
+                    Copy-Item -LiteralPath $IsoPath -Destination $isoDestination -Force
+                    $persistDirectory = Join-Path $volumeRoot 'LineageOS'
+                    New-Item -ItemType Directory -Path $persistDirectory -Force | Out-Null
+                    $userdataPath = Join-Path $persistDirectory 'userdata.img'
+
+                    $availableDataBytes = [long]$disk.Size - [long](Get-Item -LiteralPath $isoDestination).Length - 1073741824
+                    $targetDataBytes = [Math]::Min($RequestedDataBytes, $availableDataBytes)
+                    if (-not (Test-Path -LiteralPath $userdataPath)) {
+                        $pcx = [System.IO.File]::ReadAllBytes($PcxPath)
+                        if ($pcx.Length -lt 16 -or [System.Text.Encoding]::ASCII.GetString($pcx,0,4) -ne 'PCX1') {
+                            throw 'The Android 17 persistent-data template is invalid.'
+                        }
+                        $templateSize = [BitConverter]::ToUInt64($pcx,4)
+                        if ($targetDataBytes -lt [long]$templateSize) { throw 'The selected VHDX does not have enough room for Android persistent data.' }
+                        $stream = [System.IO.File]::Open($userdataPath,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None)
+                        try {
+                            $stream.SetLength($targetDataBytes)
+                            $cursor = 12
+                            while ($cursor + 12 -le $pcx.Length) {
+                                $position = [BitConverter]::ToUInt64($pcx,$cursor); $cursor += 8
+                                $length = [BitConverter]::ToUInt32($pcx,$cursor); $cursor += 4
+                                if ($length -eq 0) { break }
+                                if ($length -gt 1048576 -or $position + $length -gt $templateSize -or $cursor + $length -gt $pcx.Length) {
+                                    throw 'The Android 17 persistent-data template has an invalid record.'
+                                }
+                                $stream.Position = [long]$position
+                                $stream.Write($pcx,$cursor,[int]$length)
+                                $cursor += [int]$length
+                            }
+                            $stream.Flush($true)
+                        } finally { $stream.Dispose() }
+                    } else {
+                        $existingLength = (Get-Item -LiteralPath $userdataPath).Length
+                        if ($targetDataBytes -gt $existingLength) {
+                            $stream = [System.IO.File]::Open($userdataPath,[System.IO.FileMode]::Open,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None)
+                            try { $stream.SetLength($targetDataBytes); $stream.Flush($true) } finally { $stream.Dispose() }
+                        }
+                    }
+                    [System.IO.File]::WriteAllText($LogPath, 'Android 17 ISO and persistent userdata are ready on ' + $volumeRoot)
+                } catch {
+                    [System.IO.File]::WriteAllText($LogPath, 'ERROR: ' + $_.Exception.Message)
+                    if ($mountedByUs) { Dismount-DiskImage -ImagePath $ImagePath -ErrorAction SilentlyContinue }
+                    exit 1
+                }
+                if ($mountedByUs) {
+                    Dismount-DiskImage -ImagePath $ImagePath -ErrorAction Stop | Out-Null
+                    $detached = $false
+                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                        $checkImage = Get-DiskImage -ImagePath $ImagePath -ErrorAction SilentlyContinue
+                        if (-not $checkImage -or -not $checkImage.Attached) {
+                            $detached = $true
+                            break
+                        }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    if (-not $detached) { throw ('Windows did not release the prepared VHDX: ' + $ImagePath) }
+                }
+                exit 0
+                """.formatted(psLiteral(vhdx.toString()), psLiteral(iso.toString()), psLiteral(pcx.toString()),
+                psLiteral(logPath.toString()), requestedDataBytes, selectedDiskSizeMb());
+        Files.writeString(scriptPath, script, java.nio.charset.StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        Files.deleteIfExists(logPath);
+
+        // Use -EncodedCommand for the elevated child so paths containing spaces,
+        // apostrophes or non-ASCII characters cannot be split by Start-Process.
+        String childScript = "& " + psLiteral(scriptPath.toString());
+        String encodedChildScript = java.util.Base64.getEncoder().encodeToString(
+                childScript.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
+        String childArgs = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encodedChildScript;
+        String command = "$ErrorActionPreference = 'Stop'; try { "
+                + "$child = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru "
+                + "-WindowStyle Hidden -ArgumentList " + psLiteral(childArgs)
+                + " -ErrorAction Stop; if ($null -eq $child) { exit 1 }; exit $child.ExitCode "
+                + "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }";
+        appendLog("Windows will ask permission to prepare the Android 17 VHDX storage drive.");
+        try {
+            runCommand(List.of("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command),
+                    Duration.ofMinutes(20), this::appendLog);
+        } catch (Exception exception) {
+            String scriptDetail = Files.isRegularFile(logPath) ? Files.readString(logPath).trim() : "";
+            if (!scriptDetail.isBlank()) appendLog(scriptDetail);
+            String detail = scriptDetail.isBlank() ? safeMessage(exception)
+                    : scriptDetail + " (" + safeMessage(exception) + ")";
+            throw new IOException("Could not prepare Android 17 storage. " + detail
+                    + " Approve the Windows permission prompt if one appears.", exception);
+        }
+        if (Files.isRegularFile(logPath)) appendLog(Files.readString(logPath));
+    }
+
+    private void runTask(String title, Task task) {
+        setBusy(true, title);
+        appendLog(title);
+        new SwingWorker<String, String>() {
+            @Override
+            protected String doInBackground() throws Exception {
+                return task.run();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    String result = get();
+                    status.setText(result);
+                    appendLog(result);
+                } catch (Exception exception) {
+                    Throwable cause = exception.getCause() == null ? exception : exception.getCause();
+                    status.setText("Setup stopped: " + safeMessage(cause));
+                    appendLog("ERROR: " + safeMessage(cause));
+                    showError(safeMessage(cause));
+                } finally {
+                    setBusy(false, "Ready");
+                    refreshQemuStatus();
+                    refreshFreeSpace();
+                }
+            }
+        }.execute();
+    }
+
+    private void setBusy(boolean busy, String message) {
+        for (JButton button : actionButtons) button.setEnabled(!busy);
+        progress.setVisible(busy);
+        progress.setIndeterminate(busy);
+        if (!busy) {
+            progress.setIndeterminate(false);
+            progress.setValue(0);
+        }
+        if (message != null && !message.isBlank()) status.setText(message);
+    }
+
+    private void refreshQemuStatus() {
+        Path qemu = findQemu();
+        Path qemuImg = qemu == null ? null : findQemuImg(qemu);
+        if (qemu != null && qemuImg != null) {
+            qemuStatus.setText("Detected: " + qemu + "  ·  qemu-img ready");
+            qemuStatus.setForeground(new java.awt.Color(117, 218, 178));
+        } else {
+            qemuStatus.setText("Not detected — install QEMU, including qemu-img.");
+            qemuStatus.setForeground(new java.awt.Color(239, 183, 118));
+        }
+    }
+
+    private void refreshFreeSpace() {
+        try {
+            Path folder = Path.of(folderField.getText().trim());
+            Path existing = folder;
+            while (existing != null && !Files.exists(existing)) existing = existing.getParent();
+            if (existing == null) throw new IOException("No existing parent folder.");
+            long free = Files.getFileStore(existing).getUsableSpace();
+            freeSpaceStatus.setText("Free on selected drive: " + formatBytes(free)
+                    + (free >= RECOMMENDED_FREE_BYTES ? "  ·  enough for the recommended setup" : "  ·  consider freeing more space"));
+            freeSpaceStatus.setForeground(free >= RECOMMENDED_FREE_BYTES
+                    ? new java.awt.Color(117, 218, 178) : new java.awt.Color(239, 183, 118));
+        } catch (Exception exception) {
+            freeSpaceStatus.setText("Free space could not be checked yet.");
+        }
+    }
+
+    private void updateDiskStatus() {
+        diskStatus.setText(selectedDiskSize() + " virtual maximum · dynamically expanding VHDX (uses real storage as it grows)");
+    }
+
+    private String selectedDiskSize() {
+        return switch (diskSize.getSelectedIndex()) {
+            case 0 -> "32G";
+            case 2 -> "128G";
+            case 3 -> "256G";
+            default -> "64G";
+        };
+    }
+
+    private int selectedDiskSizeMb() {
+        return switch (diskSize.getSelectedIndex()) {
+            case 0 -> 32 * 1024;
+            case 2 -> 128 * 1024;
+            case 3 -> 256 * 1024;
+            default -> 64 * 1024;
+        };
+    }
+
+    private Path defaultDataFolder() {
+        return Path.of(System.getProperty("user.home", "."), ".pocketdroid");
+    }
+
+
+    private Path installQemuAutomatically() throws Exception {
+        Path winget = findWinget();
+        if (winget != null) {
+            appendLog("Trying QEMU installation through winget at " + winget + "…");
+            try {
+                runCommand(List.of(winget.toString(), "install", "-e", "--id", WINGET_QEMU_ID, "--silent",
+                        "--accept-package-agreements", "--accept-source-agreements"),
+                        Duration.ofMinutes(15), this::appendLog);
+                Path installed = findQemu();
+                if (installed != null && findQemuImg(installed) != null) return installed;
+                appendLog("winget finished, but QEMU tools were not detected. Switching to the verified installer…");
+            } catch (Exception exception) {
+                appendLog("winget was unavailable or failed: " + safeMessage(exception));
+                appendLog("Switching to the verified official QEMU installer…");
+            }
+        } else {
+            appendLog("winget is not installed. App Installer is not required; using the official QEMU installer instead.");
+        }
+
+        Path installer = defaultDataFolder().resolve("downloads").resolve("qemu-w64-setup-20261218.exe");
+        if (!hasValidQemuInstaller(installer)) {
+            Files.deleteIfExists(installer);
+            downloadQemuInstaller(installer);
+        } else {
+            appendLog("A previously downloaded QEMU installer passed its SHA-512 check.");
+        }
+
+        appendLog("Launching the verified QEMU installer silently…");
+        runCommand(List.of(installer.toString(), "/S"), Duration.ofMinutes(15), this::appendLog);
+
+        Path installed = findQemu();
+        for (int attempt = 0; installed == null && attempt < 15; attempt++) {
+            Thread.sleep(1000);
+            installed = findQemu();
+        }
+        if (installed == null) {
+            throw new IOException("The QEMU installer finished, but qemu-system-x86_64.exe was not found. Restart Setup and use Detect QEMU.");
+        }
+        if (findQemuImg(installed) == null) {
+            throw new IOException("QEMU was found at " + installed + " but qemu-img.exe is missing. Reinstall QEMU with its tools included.");
+        }
+        return installed;
+    }
+
+    private void downloadQemuInstaller(Path destination) throws Exception {
+        Files.createDirectories(destination.getParent());
+        long free = Files.getFileStore(destination.getParent()).getUsableSpace();
+        if (free < 350L * 1024L * 1024L) {
+            throw new IOException("At least 350 MB of free space is needed to download the QEMU installer.");
+        }
+
+        Path partial = destination.resolveSibling(destination.getFileName() + ".part");
+        Files.deleteIfExists(partial);
+        HttpURLConnection connection = (HttpURLConnection) URI.create(QEMU_INSTALLER_URL).toURL().openConnection();
+        connection.setConnectTimeout(20000);
+        connection.setReadTimeout(60000);
+        connection.setInstanceFollowRedirects(true);
+        connection.setRequestProperty("User-Agent", "PocketDroid-Setup/" + VERSION);
+        try {
+            int response = connection.getResponseCode();
+            if (response < 200 || response >= 300) {
+                throw new IOException("QEMU download server returned HTTP " + response);
+            }
+            if (!"https".equalsIgnoreCase(connection.getURL().getProtocol())) {
+                throw new IOException("QEMU installer download redirected away from HTTPS.");
+            }
+            long total = connection.getContentLengthLong();
+            if (total > 0 && total < MIN_QEMU_INSTALLER_BYTES) {
+                throw new IOException("The QEMU download response is too small to be the Windows installer.");
+            }
+
+            long downloaded = 0;
+            try (InputStream input = connection.getInputStream();
+                 var output = Files.newOutputStream(partial, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                byte[] buffer = new byte[1024 * 1024];
+                int count;
+                long lastUpdate = 0;
+                while ((count = input.read(buffer)) >= 0) {
+                    if (count == 0) continue;
+                    output.write(buffer, 0, count);
+                    downloaded += count;
+                    if (System.nanoTime() - lastUpdate > 250_000_000L) {
+                        long current = downloaded;
+                        long length = total;
+                        SwingUtilities.invokeLater(() -> {
+                            if (length > 0) {
+                                progress.setIndeterminate(false);
+                                progress.setValue((int) Math.min(100, current * 100 / length));
+                            } else {
+                                progress.setIndeterminate(true);
+                            }
+                            status.setText("Downloading QEMU: " + formatBytes(current)
+                                    + (length > 0 ? " / " + formatBytes(length) : ""));
+                        });
+                        lastUpdate = System.nanoTime();
+                    }
+                }
+            }
+            if (downloaded < MIN_QEMU_INSTALLER_BYTES) {
+                throw new IOException("The downloaded QEMU installer is incomplete ("
+                        + formatBytes(downloaded) + ").");
+            }
+            if (!hasValidQemuInstaller(partial)) {
+                throw new IOException("The QEMU installer failed its SHA-512 integrity check. The file will not be run.");
+            }
+            Files.move(partial, destination, StandardCopyOption.REPLACE_EXISTING);
+            appendLog("Downloaded and verified QEMU Windows installer (" + formatBytes(downloaded) + ").");
+        } finally {
+            connection.disconnect();
+            Files.deleteIfExists(partial);
+        }
+    }
+
+    private static boolean hasValidQemuInstaller(Path installer) throws Exception {
+        if (!Files.isRegularFile(installer) || Files.size(installer) < MIN_QEMU_INSTALLER_BYTES) return false;
+        MessageDigest digest = MessageDigest.getInstance("SHA-512");
+        try (InputStream input = Files.newInputStream(installer)) {
+            byte[] buffer = new byte[1024 * 1024];
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                if (count > 0) digest.update(buffer, 0, count);
+            }
+        }
+        String actual = HexFormat.of().formatHex(digest.digest());
+        return QEMU_INSTALLER_SHA512.equalsIgnoreCase(actual);
+    }
+
+    private static Path findQemu() {
+        String configured = System.getenv("POCKETDROID_QEMU");
+        if (configured != null && !configured.isBlank()) {
+            Path path = Path.of(configured);
+            if (Files.isRegularFile(path)) return path;
+        }
+        String programFiles = System.getenv("ProgramFiles");
+        List<Path> candidates = new ArrayList<>();
+        candidates.add(Path.of("C:/Program Files/qemu/qemu-system-x86_64.exe"));
+        candidates.add(Path.of("C:/Program Files/QEMU/qemu-system-x86_64.exe"));
+        if (programFiles != null) candidates.add(Path.of(programFiles, "qemu", "qemu-system-x86_64.exe"));
+        candidates.add(Path.of(System.getProperty("user.home", "."), "scoop/apps/qemu/current/qemu-system-x86_64.exe"));
+        candidates.add(Path.of(System.getProperty("user.home", "."), "AppData/Local/Programs/QEMU/qemu-system-x86_64.exe"));
+        for (Path candidate : candidates) if (Files.isRegularFile(candidate)) return candidate;
+        return findOnPath("qemu-system-x86_64.exe");
+    }
+
+    private static Path findWinget() {
+        Path candidate = findOnPath("winget.exe");
+        if (candidate == null) candidate = findOnPath("winget");
+        if (candidate != null) return candidate;
+
+        List<Path> candidates = new ArrayList<>();
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.isBlank()) {
+            candidates.add(Path.of(localAppData, "Microsoft", "WindowsApps", "winget.exe"));
+        }
+        candidates.add(Path.of(System.getProperty("user.home", "."), "AppData", "Local",
+                "Microsoft", "WindowsApps", "winget.exe"));
+        for (Path path : candidates) {
+            if (Files.isRegularFile(path)) return path;
+        }
+        return null;
+    }
+
+    private static Path findQemuImg(Path qemu) {
+        Path sibling = qemu.resolveSibling("qemu-img.exe");
+        if (Files.isRegularFile(sibling)) return sibling;
+        return findOnPath("qemu-img.exe");
+    }
+
+    private static Path findOnPath(String executable) {
+        String pathValue = System.getenv("PATH");
+        if (pathValue != null) {
+            for (String entry : pathValue.split(java.io.File.pathSeparator)) {
+                if (entry == null || entry.isBlank()) continue;
+                Path candidate = Path.of(entry).resolve(executable);
+                if (Files.isRegularFile(candidate)) return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static void runCommand(List<String> command, Duration timeout, Consumer<String> output) throws Exception {
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        Thread reader = new Thread(() -> {
+            try (BufferedReader input = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = input.readLine()) != null) output.accept(line);
+            } catch (IOException ignored) {
+                // The process exit code is the authoritative result.
+            }
+        }, "PocketDroid-Setup-Command-Output");
+        reader.setDaemon(true);
+        reader.start();
+        if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            process.destroyForcibly();
+            throw new IOException("Command timed out: " + command.get(0));
+        }
+        reader.join(2000);
+        if (process.exitValue() != 0) {
+            throw new IOException("Command failed (" + process.exitValue() + "): " + String.join(" ", command));
+        }
+    }
+
+    private void appendLog(String line) {
+        SwingUtilities.invokeLater(() -> {
+            log.append(line + System.lineSeparator());
+            log.setCaretPosition(log.getDocument().getLength());
+        });
+    }
+
+    private void openPath(Path path) {
+        try {
+            Files.createDirectories(path);
+            if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(path.toFile());
+        } catch (Exception exception) {
+            showError(safeMessage(exception));
+        }
+    }
+
+    private void openUrl(String url) {
+        try {
+            if (Desktop.isDesktopSupported()) Desktop.getDesktop().browse(URI.create(url));
+        } catch (Exception exception) {
+            showError(safeMessage(exception));
+        }
+    }
+
+    private void showInfo(String message) {
+        JOptionPane.showMessageDialog(frame, message, "PocketDroid Setup", JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    private void showError(String message) {
+        JOptionPane.showMessageDialog(frame, message, "PocketDroid Setup", JOptionPane.ERROR_MESSAGE);
+    }
+
+    private static String safeMessage(Throwable exception) {
+        String message = exception.getMessage();
+        return message == null || message.isBlank() ? exception.getClass().getSimpleName() : message;
+    }
+
+    private static String formatBytes(long bytes) {
+        double gb = bytes / (1024.0 * 1024.0 * 1024.0);
+        if (gb >= 1) return String.format(Locale.ROOT, "%.1f GB", gb);
+        return String.format(Locale.ROOT, "%.0f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    @FunctionalInterface
+    private interface Task {
+        String run() throws Exception;
+    }
+}
+, 'android17-storage.vhdx'
+
+                    # Never detach a virtual disk while QEMU is using it.
+                    $qemuProcesses = @(Get-CimInstance Win32_Process -Filter "Name = 'qemu-system-x86_64.exe'" -ErrorAction SilentlyContinue)
+                    foreach ($qemuProcess in $qemuProcesses) {
+                        if ($qemuProcess.CommandLine -and (
+                            $qemuProcess.CommandLine.IndexOf($ImagePath, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                            $qemuProcess.CommandLine.IndexOf($LegacyImagePath, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+                            throw 'PocketDroid Android is still running and has the storage disk open. Close Minecraft or use Stop Android VM, then retry Setup.'
+                        }
+                    }
+
+                    $staleImages = @($ImagePath, $LegacyImagePath) | Select-Object -Unique
+                    foreach ($stalePath in $staleImages) {
+                        if (-not (Test-Path -LiteralPath $stalePath)) { continue }
+                        $staleImage = Get-DiskImage -ImagePath $stalePath -ErrorAction SilentlyContinue
+                        if ($staleImage -and $staleImage.Attached) {
+                            Dismount-DiskImage -ImagePath $stalePath -ErrorAction Stop | Out-Null
+                            $detached = $false
+                            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                                $checkImage = Get-DiskImage -ImagePath $stalePath -ErrorAction SilentlyContinue
+                                if (-not $checkImage -or -not $checkImage.Attached) {
+                                    $detached = $true
+                                    break
+                                }
+                                Start-Sleep -Milliseconds 500
+                            }
+                            if (-not $detached) {
+                                throw ('Windows still has the virtual disk mounted: ' + $stalePath + '. Close File Explorer windows using its drive and retry.')
+                            }
+                            [System.IO.File]::AppendAllText($LogPath, 'Released stale Windows mount: ' + $stalePath + [Environment]::NewLine)
+                        }
+                    }
+
+                    Mount-DiskImage -ImagePath $ImagePath -StorageType VHDX -ErrorAction Stop | Out-Null
+                    $mountedByUs = $true
+                    $disk = Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop | Get-Disk
                     if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
                     if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false }
 
