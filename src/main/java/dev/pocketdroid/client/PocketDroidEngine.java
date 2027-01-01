@@ -162,6 +162,8 @@ public final class PocketDroidEngine {
                     "-device", "virtio-net-pci,netdev=net0",
                     "-drive", "file=" + disk + ",if=none,id=pocketdroid-media,format=vhdx",
                     "-device", "ide-hd,drive=pocketdroid-media,bus=ide.1",
+                    "-drive", "file=" + iso + ",if=none,id=pocketdroid-installer,media=cdrom,readonly=on",
+                    "-device", "ide-cd,drive=pocketdroid-installer,bus=ide.0",
                     "-kernel", kernel.toString(),
                     "-initrd", initrd.toString(),
                     "-append", "androidboot.hardware=pc androidboot.selinux=permissive "

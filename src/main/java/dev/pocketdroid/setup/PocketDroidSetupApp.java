@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.18";
+    private static final String VERSION = "1.3.19";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -203,7 +203,7 @@ public final class PocketDroidSetupApp {
         note.gridy++;
         storageNotes.add(freeSpaceStatus, note);
         note.gridy++;
-        JLabel noteText = label("Keep at least 20 GB free on the selected drive. The Android ISO is stored alongside a dynamically expanding VHDX containing an 8 GB persistent data image.");
+        JLabel noteText = label("Keep at least 12 GB free on the selected drive. The Android ISO stays outside the VHDX and is attached to QEMU as a read-only CD-ROM. The VHDX stores persistent Android data.");
         noteText.setForeground(new java.awt.Color(166, 181, 205));
         storageNotes.add(noteText, note);
         storagePanel.add(storageNotes, BorderLayout.SOUTH);
@@ -211,7 +211,7 @@ public final class PocketDroidSetupApp {
 
         gbc.gridy++;
         JPanel preparePanel = section("4  ·  Prepare PocketDroid");
-        JLabel prepareText = label("Installs QEMU if needed, downloads and verifies Android 17, extracts its kernel/initrd and persistent-data template, prepares a writable VHDX storage drive and configures direct boot.");
+        JLabel prepareText = label("Installs QEMU if needed, downloads and verifies Android 17, extracts its kernel/initrd and persistent-data template, prepares a writable VHDX and configures direct boot with the ISO attached as a virtual CD-ROM.");
         preparePanel.add(prepareText, BorderLayout.NORTH);
         JButton prepare = button("Download Android 17 & Prepare");
         prepare.setFont(new Font("Segoe UI", Font.BOLD, 14));
@@ -362,7 +362,7 @@ public final class PocketDroidSetupApp {
                     && checksum.equalsIgnoreCase(sha256(iso));
             long freeBeforeImage = Files.getFileStore(dataFolder).getUsableSpace();
             long minimumFreeBeforeImage = existingIsoIsValid
-                    ? 12L * 1024L * 1024L * 1024L
+                    ? 10L * 1024L * 1024L * 1024L
                     : 15L * 1024L * 1024L * 1024L;
             if (freeBeforeImage < minimumFreeBeforeImage) {
                 throw new IOException("Not enough free space to prepare Android 17. "
@@ -396,18 +396,17 @@ public final class PocketDroidSetupApp {
                 throw new IOException("The Android 17 ISO contains an unexpected initrd size.");
             }
 
-            // The ISO is also copied into the VHDX, and the VHDX contains an 8 GB
-            // userdata image. Check the remaining host-drive space after the ISO
-            // download, before asking Windows to mount or format anything.
+            // The ISO remains on the host and is attached to QEMU as a read-only CD-ROM.
+            // The VHDX only contains the 8 GB persistent userdata image. Check
+            // host-drive space before asking Windows to mount or format anything.
             long requestedDataBytes = 8L * 1024L * 1024L * 1024L;
             // Preserve old qemu-img VHDX files: its Windows backend marks them as
             // NTFS sparse files, which Windows Mount-DiskImage refuses to attach.
             Path legacyDisk = dataFolder.resolve("android17-storage.vhdx");
             Path windowsDisk = dataFolder.resolve("android17-storage-windows.vhdx");
             Path disk = Files.exists(windowsDisk) || Files.exists(legacyDisk) ? windowsDisk : legacyDisk;
-            long isoBytes = Files.size(iso);
             long existingVhdxBytes = Files.exists(disk) ? Files.size(disk) : 0L;
-            long vhdxPayloadBytes = Math.addExact(isoBytes, requestedDataBytes);
+            long vhdxPayloadBytes = requestedDataBytes;
             long requiredAdditionalBytes = Math.max(0L, vhdxPayloadBytes - existingVhdxBytes)
                     + 1024L * 1024L * 1024L;
             long freeAfterDownload = Files.getFileStore(dataFolder).getUsableSpace();
@@ -836,93 +835,133 @@ public final class PocketDroidSetupApp {
                     Mount-DiskImage -ImagePath $ImagePath -StorageType VHDX -ErrorAction Stop | Out-Null
                     $mountedByUs = $true
                     $disk = Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop | Get-Disk
-                    # Do not rely on -AssignDriveLetter: Windows can finish mounting the
-                    # VHDX before the Storage provider publishes the new letter. Assign
-                    # one explicitly, then re-query until the provider sees it.
-                    $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
-                    if (-not $partition) { throw 'Windows mounted the Android 17 VHDX but did not expose its data partition.' }
-                    if (-not $partition.DriveLetter) {
-                        $used = @(Get-Volume | Where-Object { $_.DriveLetter } | Select-Object -ExpandProperty DriveLetter)
-                        $available = @('R','S','T','U','V','W','X','Y','Z','F','G','H','I','J','K','L','M','N','O','P','Q') | Where-Object { $used -notcontains $_ } | Select-Object -First 1
-                        if (-not $available) { throw 'No free drive letter is available for the Android 17 storage volume.' }
-                        Set-Partition -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -NewDriveLetter $available -ErrorAction Stop | Out-Null
+                    if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false -ErrorAction Stop }
+                    if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false -ErrorAction Stop }
+
+                    # Use DiskPart as the source of truth for partition discovery.
+                    # A new expandable VHDX is RAW and has no partition yet; older
+                    # Setup builds stopped before creating one, so recover that case.
+                    $usedLetters = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name })
+                    $availableLetter = @('R','S','T','U','V','W','X','Y','Z','F','G','H','I','J','K','L','M','N','O','P','Q') |
+                        Where-Object { $usedLetters -notcontains $_ } | Select-Object -First 1
+                    if (-not $availableLetter) { throw 'No free drive letter is available for Android 17 storage.' }
+
+                    $diskpartExe = Join-Path $env:SystemRoot 'System32\diskpart.exe'
+                    $probeFile = Join-Path $env:TEMP ('pocketdroid-probe-' + [guid]::NewGuid().ToString('N') + '.txt')
+                    [System.IO.File]::WriteAllLines($probeFile, @('select disk ' + $disk.Number, 'list partition', 'exit'), [System.Text.Encoding]::ASCII)
+                    $probeOutput = & $diskpartExe /s $probeFile 2>&1
+                    $probeExitCode = $LASTEXITCODE
+                    $probeText = ($probeOutput | Out-String)
+                    Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue
+                    if ($probeExitCode -ne 0 -or $probeText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error)') {
+                        throw ('Windows could not inspect the Android 17 VHDX partitions: ' + $probeText.Trim())
+                    }
+                    $partitionMatches = [regex]::Matches($probeText, '(?im)^\s*Partition\s+(\d+)\s+')
+
+                    $partition = Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
+                    $driveLetter = if ($partition -and $partition.DriveLetter) { [string]$partition.DriveLetter } else { '' }
+                    $partitionNumber = if ($partition) { [int]$partition.PartitionNumber } else { 0 }
+
+                    if ($partitionMatches.Count -eq 0) {
+                        # The replacement VHDX is blank or was left RAW by an
+                        # earlier attempt. It is safe to partition this Windows-only
+                        # replacement; the legacy QEMU disk is never modified.
+                        $createCommands = @(
+                            'select disk ' + $disk.Number,
+                            'attributes disk clear readonly',
+                            'online disk'
+                        )
+                        if ([string]$disk.PartitionStyle -eq 'RAW') { $createCommands += 'convert gpt' }
+                        $createCommands += @(
+                            'create partition primary',
+                            'format fs=exfat unit=131072 quick label=LINEAGE',
+                            'assign letter=' + $availableLetter,
+                            'exit'
+                        )
+                        $createFile = Join-Path $env:TEMP ('pocketdroid-create-' + [guid]::NewGuid().ToString('N') + '.txt')
+                        [System.IO.File]::WriteAllLines($createFile, $createCommands, [System.Text.Encoding]::ASCII)
+                        $createOutput = & $diskpartExe /s $createFile 2>&1
+                        $createExitCode = $LASTEXITCODE
+                        $createText = ($createOutput | Out-String)
+                        Remove-Item -LiteralPath $createFile -Force -ErrorAction SilentlyContinue
+                        if ($createExitCode -ne 0 -or $createText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error|error occurred|format failed)') {
+                            throw ('Windows could not create the Android 17 data partition: ' + $createText.Trim())
+                        }
+                        $driveLetter = [string]$availableLetter
+                        $partitionNumber = 1
+                        [System.IO.File]::AppendAllText($LogPath, 'Created and formatted the Android 17 data partition with DiskPart.' + [Environment]::NewLine)
+                    } else {
+                        if ($partitionNumber -eq 0) {
+                            $partitionNumber = [int]$partitionMatches[0].Groups[1].Value
+                        }
+                        if ([string]::IsNullOrWhiteSpace($driveLetter)) {
+                            $assignFile = Join-Path $env:TEMP ('pocketdroid-assign-' + [guid]::NewGuid().ToString('N') + '.txt')
+                            $assignCommands = @(
+                                'select disk ' + $disk.Number,
+                                'select partition ' + $partitionNumber,
+                                'assign letter=' + $availableLetter,
+                                'exit'
+                            )
+                            [System.IO.File]::WriteAllLines($assignFile, $assignCommands, [System.Text.Encoding]::ASCII)
+                            $assignOutput = & $diskpartExe /s $assignFile 2>&1
+                            $assignExitCode = $LASTEXITCODE
+                            $assignText = ($assignOutput | Out-String)
+                            Remove-Item -LiteralPath $assignFile -Force -ErrorAction SilentlyContinue
+                            if ($assignExitCode -ne 0 -or $assignText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error|error occurred)') {
+                                throw ('Windows could not assign a drive letter to Android 17 storage: ' + $assignText.Trim())
+                            }
+                            $driveLetter = [string]$availableLetter
+                        }
                     }
 
-                    $partition = $null
-                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-                        $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
-                        if ($partition -and $partition.DriveLetter) { break }
-                        Start-Sleep -Milliseconds 500
-                    }
-                    if (-not $partition -or -not $partition.DriveLetter) {
-                        throw ('Windows attached Android 17 storage but its drive letter was not visible after 10 seconds. Disk number: ' + $disk.Number)
-                    }
-
-                    # Avoid the Storage provider's MSFT_Partition -> MSFT_Volume
-                    # association entirely. fsutil reads the mounted filesystem
-                    # directly and DiskPart can format a new/partially-created RAW
-                    # partition even when Windows has not published an MSFT_Volume.
-                    $driveLetter = [string]$partition.DriveLetter
-                    if ([string]::IsNullOrWhiteSpace($driveLetter)) {
-                        throw 'Windows assigned no drive letter to the Android 17 storage partition.'
-                    }
                     $driveRoot = $driveLetter + ':'
                     $volumeRoot = $driveRoot + [char]92
-
                     $fsInfoOutput = & "$env:SystemRoot\\System32\\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
                     $fsInfoExitCode = $LASTEXITCODE
                     $fsInfoText = ($fsInfoOutput | Out-String)
-                    if ($fsInfoExitCode -eq 0) {
-                        if ($fsInfoText -notmatch '(?im)File System Name\\s*:\\s*exFAT') {
-                            throw ('The existing Android 17 storage volume is not exFAT. It was not reformatted to protect your data. ' + $fsInfoText.Trim())
+                    if ($fsInfoExitCode -ne 0) {
+                        if ($partitionMatches.Count -gt 0 -and $fsInfoText -notmatch '(?i)(does not contain a recognized file system|file system is raw|not formatted|incorrect function)') {
+                            throw ('Windows could not read the existing Android 17 filesystem, so it was left untouched. ' + $fsInfoText.Trim())
                         }
-                        [System.IO.File]::AppendAllText($LogPath, 'Existing exFAT Android 17 volume detected; preserving it.' + [Environment]::NewLine)
-                    } else {
-                        # This also recovers a VHDX left between partition creation
-                        # and formatting by an earlier Setup version.
-                        $diskpartFile = Join-Path $env:TEMP ('pocketdroid-format-' + [guid]::NewGuid().ToString('N') + '.txt')
-                        $diskpartCommands = @(
+                        $formatFile = Join-Path $env:TEMP ('pocketdroid-format-' + [guid]::NewGuid().ToString('N') + '.txt')
+                        $formatCommands = @(
                             'select disk ' + $disk.Number,
-                            'select partition ' + $partition.PartitionNumber,
+                            'select partition ' + $partitionNumber,
                             'format fs=exfat unit=131072 quick label=LINEAGE',
                             'exit'
                         )
-                        [System.IO.File]::WriteAllLines($diskpartFile, $diskpartCommands, [System.Text.Encoding]::ASCII)
-                        $diskpartOutput = & "$env:SystemRoot\\System32\\diskpart.exe" /s $diskpartFile 2>&1
-                        $diskpartExitCode = $LASTEXITCODE
-                        $diskpartText = ($diskpartOutput | Out-String)
-                        Remove-Item -LiteralPath $diskpartFile -Force -ErrorAction SilentlyContinue
-                        if ($diskpartExitCode -ne 0 -or $diskpartText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error|error occurred|format failed)') {
-                            throw ('Windows could not format the new Android 17 partition: ' + $diskpartText.Trim())
+                        [System.IO.File]::WriteAllLines($formatFile, $formatCommands, [System.Text.Encoding]::ASCII)
+                        $formatOutput = & $diskpartExe /s $formatFile 2>&1
+                        $formatExitCode = $LASTEXITCODE
+                        $formatText = ($formatOutput | Out-String)
+                        Remove-Item -LiteralPath $formatFile -Force -ErrorAction SilentlyContinue
+                        if ($formatExitCode -ne 0 -or $formatText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error|error occurred|format failed)') {
+                            throw ('Windows could not format the Android 17 data partition: ' + $formatText.Trim())
                         }
+                    } elseif ($fsInfoText -notmatch '(?im)File System Name\\s*:\\s*exFAT') {
+                        throw ('The existing Android 17 storage volume is not exFAT. It was not reformatted to protect your data. ' + $fsInfoText.Trim())
                     }
 
-                    # Verify exFAT directly through fsutil after formatting. Retry
-                    # while Windows publishes the newly mounted filesystem.
                     $filesystemReady = $false
                     for ($attempt = 0; $attempt -lt 20; $attempt++) {
                         $fsInfoOutput = & "$env:SystemRoot\\System32\\fsutil.exe" fsinfo volumeinfo $driveRoot 2>&1
                         $fsInfoExitCode = $LASTEXITCODE
                         $fsInfoText = ($fsInfoOutput | Out-String)
-                        if ($fsInfoExitCode -eq 0) {
-                            if ($fsInfoText -match '(?im)File System Name\\s*:\\s*exFAT') {
-                                $filesystemReady = $true
-                                break
-                            }
-                            throw ('The Android 17 storage volume ' + $driveRoot + ' uses an unexpected filesystem. ' + $fsInfoText.Trim())
+                        if ($fsInfoExitCode -eq 0 -and $fsInfoText -match '(?im)File System Name\\s*:\\s*exFAT') {
+                            $filesystemReady = $true
+                            break
                         }
                         Start-Sleep -Milliseconds 500
                     }
                     if (-not $filesystemReady) {
-                        throw ('Windows did not publish the exFAT Android 17 volume on ' + $driveRoot + ' after formatting. The VHDX is preserved.')
+                        throw ('Windows did not expose the formatted exFAT Android 17 volume at ' + $driveRoot + '. ' + $fsInfoText.Trim())
                     }
-                    $isoDestination = Join-Path $volumeRoot 'lineage-pc.iso'
-                    Copy-Item -LiteralPath $IsoPath -Destination $isoDestination -Force
+
                     $persistDirectory = Join-Path $volumeRoot 'LineageOS'
                     New-Item -ItemType Directory -Path $persistDirectory -Force | Out-Null
                     $userdataPath = Join-Path $persistDirectory 'userdata.img'
-
-                    $availableDataBytes = [long]$disk.Size - [long](Get-Item -LiteralPath $isoDestination).Length - 1073741824
+                    $availableDataBytes = [long]$disk.Size - 1073741824
                     $targetDataBytes = [Math]::Min($RequestedDataBytes, $availableDataBytes)
                     if (-not (Test-Path -LiteralPath $userdataPath)) {
                         $pcx = [System.IO.File]::ReadAllBytes($PcxPath)
