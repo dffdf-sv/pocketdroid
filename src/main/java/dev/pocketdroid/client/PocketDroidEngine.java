@@ -217,6 +217,11 @@ public final class PocketDroidEngine {
     }
 
     public static void clickNormalized(float xFraction, float yFraction) {
+        pointerNormalized(xFraction, yFraction, 1);
+        pointerNormalized(xFraction, yFraction, 0);
+    }
+
+    public static void pointerNormalized(float xFraction, float yFraction, int buttonMask) {
         VncClient client = vncClient;
         Frame frame = FRAME.get();
         if (client == null || frame == null || !Float.isFinite(xFraction) || !Float.isFinite(yFraction)) return;
@@ -224,7 +229,14 @@ public final class PocketDroidEngine {
         float y = Math.max(0.0F, Math.min(1.0F, yFraction));
         int mappedX = Math.max(0, Math.min(frame.width() - 1, Math.round(x * (frame.width() - 1))));
         int mappedY = Math.max(0, Math.min(frame.height() - 1, Math.round(y * (frame.height() - 1))));
-        client.click(mappedX, mappedY);
+        client.pointer(mappedX, mappedY, buttonMask & 7);
+    }
+
+    public static void scrollNormalized(double amount) {
+        VncClient client = vncClient;
+        Frame frame = FRAME.get();
+        if (client == null || frame == null || amount == 0.0D || !Double.isFinite(amount)) return;
+        client.scroll(frame.width() / 2, frame.height() / 2, amount > 0 ? 8 : 16);
     }
 
     /**
@@ -717,20 +729,25 @@ public final class PocketDroidEngine {
         }
 
         synchronized void click(int x, int y) {
+            pointer(x, y, 1);
+            pointer(x, y, 0);
+        }
+
+        synchronized void pointer(int x, int y, int buttonMask) {
             try {
-                output.writeByte(5);
-                output.writeByte(1);
-                output.writeShort(x);
-                output.writeShort(y);
-                output.flush();
-                output.writeByte(5);
-                output.writeByte(0);
+                output.writeByte(5); // RFB PointerEvent
+                output.writeByte(buttonMask & 7);
                 output.writeShort(x);
                 output.writeShort(y);
                 output.flush();
             } catch (IOException ignored) {
                 // The viewer reports a disconnect in its status text.
             }
+        }
+
+        synchronized void scroll(int x, int y, int wheelMask) {
+            pointer(x, y, wheelMask);
+            pointer(x, y, 0);
         }
 
         synchronized void keyTap(int keysym) {
