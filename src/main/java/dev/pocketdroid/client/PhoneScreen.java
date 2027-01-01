@@ -55,7 +55,6 @@ public final class PhoneScreen extends Screen {
     private int landscapeRenderTop = 10;
     private int landscapeRenderWidth = 600;
     private int landscapeRenderHeight = 320;
-    private boolean suppressRotationCharacter;
 
     public PhoneScreen() {
         this(Page.MIRROR);
@@ -79,11 +78,11 @@ public final class PhoneScreen extends Screen {
         boolean landscape = page == Page.MIRROR && landscapeMirrorMode;
         float footprintWidth = landscape ? 650.0F : 355.0F;
         float footprintHeight = landscape ? 355.0F : 640.0F;
-        float availableWidth = Math.max(1.0F, this.width - 32.0F);
+        float availableWidth = Math.max(1.0F, this.width - 32.0F - 66.0F);
         float availableHeight = Math.max(1.0F, this.height - 32.0F);
         uiScale = Math.min(1.0F, Math.min(availableWidth / footprintWidth, availableHeight / footprintHeight));
         uiScale = Math.max(0.05F, uiScale);
-        phoneLeft = Math.round((this.width - footprintWidth * uiScale) / 2.0F + 5.0F * uiScale);
+        phoneLeft = Math.round(8.0F + (availableWidth - footprintWidth * uiScale) / 2.0F + 5.0F * uiScale);
         phoneTop = Math.round((this.height - footprintHeight * uiScale) / 2.0F);
     }
 
@@ -101,6 +100,7 @@ public final class PhoneScreen extends Screen {
         if (page == Page.MIRROR && landscapeMirrorMode) {
             renderLandscapePhone(graphics);
             graphics.pose().popMatrix();
+            renderOrientationControl(graphics);
             super.render(graphics, mouseX, mouseY, partialTick);
             return;
         }
@@ -134,7 +134,27 @@ public final class PhoneScreen extends Screen {
         }
         if (page != Page.MIRROR) drawGestureBar(graphics);
         graphics.pose().popMatrix();
+        if (page == Page.MIRROR) renderOrientationControl(graphics);
         super.render(graphics, mouseX, mouseY, partialTick);
+    }
+
+    private void renderOrientationControl(GuiGraphics g) {
+        int x = Math.max(4, this.width - 64);
+        int y = 16;
+        roundRect(g, x, y, 54, 34, 10, 0xFF252D40);
+        g.drawCenteredString(this.font, "ROTATE", x + 27, y + 12, WHITE);
+    }
+
+    private boolean isOrientationControl(double mouseX, double mouseY) {
+        int x = Math.max(4, this.width - 64);
+        int y = 16;
+        return mouseX >= x && mouseX < x + 54 && mouseY >= y && mouseY < y + 34;
+    }
+
+    private void toggleOrientation() {
+        landscapeMirrorMode = !landscapeMirrorMode;
+        PocketDroidEngine.rotateDisplayTo(landscapeMirrorMode);
+        init();
     }
 
     private void renderLandscapePhone(GuiGraphics g) {
@@ -168,7 +188,7 @@ public final class PhoneScreen extends Screen {
         }
 
         g.drawCenteredString(this.font, "POCKETDROID ANDROID", 330, 106, WHITE);
-        g.drawCenteredString(this.font, "Landscape mode · press R to return to portrait", 330, 130, MUTED);
+        g.drawCenteredString(this.font, "Landscape mode · use the ROTATE button to return", 330, 130, MUTED);
         g.drawCenteredString(this.font, PocketDroidEngine.getStatus(), 330, 156, GREEN);
         drawButton(g, 160, 190, 340, 44, "Start Android / reconnect", 0xFF276E5C);
     }
@@ -248,18 +268,18 @@ public final class PhoneScreen extends Screen {
         mirrorRenderHeight = 580;
 
         roundRect(g, 22, 102, 296, 150, 22, 0xFF202B3B);
-        g.drawCenteredString(this.font, "POCKETDROID ENGINE", 170, 127, WHITE);
-        g.drawCenteredString(this.font, "Background Android VM", 170, 151, 0xFFBFD5F4);
-        g.drawCenteredString(this.font, "1,024 MB guest RAM", 170, 174, GREEN);
-        g.drawCenteredString(this.font, "Android is mirrored here only.", 170, 198, MUTED);
-        g.drawCenteredString(this.font, "No app is launched automatically.", 170, 216, MUTED);
+        g.drawCenteredString(this.font, "POCKETDROID · ANDROID 17", 170, 127, WHITE);
+        g.drawCenteredString(this.font, "LineageOS 24 for x86-64 PCs", 170, 151, 0xFFBFD5F4);
+        g.drawCenteredString(this.font, (PocketDroidEngine.getGuestRamMb() / 1024) + " GB guest RAM", 170, 174, GREEN);
+        g.drawCenteredString(this.font, "Persistent live Android session", 170, 198, MUTED);
+        g.drawCenteredString(this.font, "Welcome tour opens on first boot.", 170, 216, MUTED);
 
-        drawButton(g, 22, 284, 296, 48, "Install Android from ISO", 0xFF347FC0);
-        drawButton(g, 22, 344, 296, 48, "Boot installed Android", 0xFF276E5C);
+        drawButton(g, 22, 284, 296, 48, "Boot Android 17", 0xFF347FC0);
+        drawButton(g, 22, 344, 296, 48, "Reconnect to Android 17", 0xFF276E5C);
         drawButton(g, 22, 404, 296, 44, "Stop background Android", 0xFF773C4C);
         g.drawWordWrap(this.font, Component.literal(PocketDroidEngine.getStatus()), 30, 470, 280, MUTED);
-        g.drawWordWrap(this.font, Component.literal("Setup: install QEMU, then put an Android-x86 / Bliss OS x86_64 ISO at "
-                + PocketDroidEngine.paths().iso() + "."), 30, 526, 280, 0xFF8998B0);
+        g.drawWordWrap(this.font, Component.literal("Setup: open PocketDroid Setup and choose Download Android 17 & Prepare. "
+                + "It downloads the image, prepares persistent storage and configures direct boot."), 30, 526, 280, 0xFF8998B0);
     }
 
 
@@ -534,6 +554,11 @@ public final class PhoneScreen extends Screen {
         double mouseX = event.x();
         double mouseY = event.y();
         int button = event.button();
+        if (page == Page.MIRROR && button == GLFW.GLFW_MOUSE_BUTTON_1
+                && isOrientationControl(mouseX, mouseY)) {
+            toggleOrientation();
+            return true;
+        }
         boolean landscapeMirror = page == Page.MIRROR && landscapeMirrorMode;
         if (button != GLFW.GLFW_MOUSE_BUTTON_1
                 || !hit(mouseX, mouseY, landscapeMirror ? 0 : 8, landscapeMirror ? 0 : 8,
@@ -689,13 +714,6 @@ public final class PhoneScreen extends Screen {
         int scanCode = event.scancode();
         int modifiers = event.modifiers();
         if (page == Page.MIRROR) {
-            if (keyCode == GLFW.GLFW_KEY_R) {
-                landscapeMirrorMode = !landscapeMirrorMode;
-                PocketDroidEngine.rotateDisplayTo(landscapeMirrorMode);
-                suppressRotationCharacter = true;
-                init();
-                return true;
-            }
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
                 Minecraft.getInstance().setScreen(null);
                 return true;
@@ -744,11 +762,6 @@ public final class PhoneScreen extends Screen {
     @Override
     public boolean charTyped(CharacterEvent event) {
         int codePoint = event.codepoint();
-        if (page == Page.MIRROR && suppressRotationCharacter
-                && Character.toLowerCase(codePoint) == 'r') {
-            suppressRotationCharacter = false;
-            return true;
-        }
         if (page == Page.MIRROR && Character.isValidCodePoint(codePoint) && !Character.isISOControl(codePoint)) {
             int keysym = codePoint <= 0xFF ? codePoint : (0x01000000 | codePoint);
             PocketDroidEngine.key(keysym);

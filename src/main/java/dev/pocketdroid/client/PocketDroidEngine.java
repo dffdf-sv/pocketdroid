@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * The guest disk is a sparse qcow2 image stored outside Minecraft saves.
  */
 public final class PocketDroidEngine {
-    public static final int GUEST_RAM_MB = 1024;
+    public static final int GUEST_RAM_MB = 4096;
     public static final int VNC_PORT = 5901;
     private static final int QMP_PORT = 4444;
     public static final String VIRTUAL_DISK_SIZE = "64G";
@@ -54,7 +54,7 @@ public final class PocketDroidEngine {
     private PocketDroidEngine() {}
 
     public record Frame(int width, int height, int[] pixels, long revision) {}
-    public record EnginePaths(Path home, Path properties, Path disk, Path iso) {}
+    public record EnginePaths(Path home, Path properties, Path disk, Path iso, Path kernel, Path initrd) {}
 
     public static String getStatus() {
         return status;
@@ -90,104 +90,90 @@ public final class PocketDroidEngine {
     public static EnginePaths paths() {
         Path home = Path.of(System.getProperty("user.home", "."), ".pocketdroid");
         return new EnginePaths(home, home.resolve("pocketdroid.properties"),
-                home.resolve("android-data.qcow2"), home.resolve("android-x86.iso"));
+                home.resolve("android17-storage.vhdx"), home.resolve("lineage-pc-android17.iso"),
+                home.resolve("lineage-pc-kernel"), home.resolve("lineage-pc-initrd.img"));
     }
 
     public static synchronized String startInstaller() {
-        return start(true);
+        return startAndroid17();
     }
 
     public static synchronized String startInstalledAndroid() {
-        return start(false);
+        return startAndroid17();
     }
 
-    private static String start(boolean install) {
+    /**
+     * Boots the Android 17 LineageOS PC live image directly. Setup extracts the
+     * kernel/initrd and prepares a writable storage drive, bypassing the old
+     * Android-x86 boot menu while keeping /data persistent between launches.
+     */
+    private static String startAndroid17() {
         try {
             EnginePaths paths = paths();
             Files.createDirectories(paths.home());
             Properties config = loadConfig(paths);
             Path qemu = findExecutable(config.getProperty("qemuPath", ""), "qemu-system-x86_64");
             if (qemu == null) {
-                status = "QEMU was not found. Install 64-bit QEMU and add qemu-system-x86_64 to PATH, or set qemuPath in "
-                        + paths.properties();
+                status = "QEMU was not found. Open PocketDroid Setup and install QEMU first.";
                 return status;
             }
 
+            Path iso = configuredPath(config.getProperty("android17IsoPath",
+                    config.getProperty("isoPath", "")), paths.iso());
+            Path kernel = configuredPath(config.getProperty("kernelPath", ""), paths.kernel());
+            Path initrd = configuredPath(config.getProperty("initrdPath", ""), paths.initrd());
             Path disk = configuredPath(config.getProperty("diskPath", ""), paths.disk());
-            Path iso = configuredPath(config.getProperty("isoPath", ""), paths.iso());
-            if (install && !Files.isRegularFile(iso)) {
-                status = "Android installer ISO not found. Put a bootable Android-x86 or compatible x86_64 ISO at "
-                        + iso + " or set isoPath in " + paths.properties();
+            if (!Files.isRegularFile(iso) || !Files.isRegularFile(kernel)
+                    || !Files.isRegularFile(initrd) || !Files.isRegularFile(disk)) {
+                status = "Android 17 is not prepared yet. Open PocketDroid Setup and choose Download Android 17 & Prepare.";
                 return status;
             }
-            if (!install && !Files.isRegularFile(disk)) {
-                status = "No Android virtual disk exists yet. Choose Install Android from ISO first.";
-                return status;
-            }
-            if (install && !Files.exists(disk)) {
-                Path qemuImg = findQemuImg(qemu);
-                if (qemuImg == null) {
-                    status = "qemu-img was not found beside QEMU. Install the QEMU tools package to create the persistent virtual disk.";
-                    return status;
-                }
-                Path diskParent = disk.getParent();
-                if (diskParent != null) Files.createDirectories(diskParent);
-                String virtualSize = safeDiskSize(config.getProperty("diskSize", VIRTUAL_DISK_SIZE));
-                Process create = new ProcessBuilder(qemuImg.toString(), "create", "-f", "qcow2",
-                        disk.toString(), virtualSize).redirectErrorStream(true).start();
-                if (!create.waitFor(45, TimeUnit.SECONDS)) {
-                    create.destroyForcibly();
-                    status = "Creating the virtual disk timed out.";
-                    return status;
-                }
-                if (create.exitValue() != 0) {
-                    status = "qemu-img could not create the sparse virtual disk. Check disk permissions and available host storage.";
-                    return status;
-                }
-            }
+
             if (isRunning()) {
-                status = "Background Android is already running.";
+                status = "Android 17 is already running.";
                 ensureVncConnection();
                 return status;
             }
 
+            int guestRamMb = safeGuestRamMb(config.getProperty("memoryMb", Integer.toString(GUEST_RAM_MB)));
             closeVnc();
             FRAME.set(null);
             List<String> command = new ArrayList<>();
             command.add(qemu.toString());
             command.addAll(List.of(
-                    "-name", "PocketDroid Android",
+                    "-name", "PocketDroid Android 17",
                     "-machine", machineWithAcceleration(),
                     "-cpu", "qemu64",
-                    "-smp", "2",
-                    "-m", Integer.toString(GUEST_RAM_MB),
-                    "-device", "VGA,edid=on,xres=480,yres=854",
+                    "-smp", guestRamMb >= 4096 ? "4" : "2",
+                    "-m", Integer.toString(guestRamMb),
+                    "-global", "ICH9-LPC.disable_s3=1",
+                    "-global", "ICH9-LPC.disable_s4=1",
+                    "-device", "virtio-vga,xres=480,yres=854",
                     "-display", "vnc=127.0.0.1:1",
-                    "-usb",
+                    "-device", "qemu-xhci",
                     "-device", "usb-tablet",
+                    "-device", "usb-kbd",
                     "-qmp", "tcp:127.0.0.1:" + QMP_PORT + ",server=on,wait=off",
                     "-rtc", "base=localtime",
                     "-netdev", "user,id=net0",
-                    "-device", "e1000,netdev=net0",
-                    "-drive", "file=" + disk + ",if=ide,index=0,media=disk,format=qcow2"
+                    "-device", "virtio-net-pci,netdev=net0",
+                    "-drive", "file=" + disk + ",if=none,id=pocketdroid-media,format=vhdx",
+                    "-device", "virtio-blk-pci,drive=pocketdroid-media",
+                    "-kernel", kernel.toString(),
+                    "-initrd", initrd.toString(),
+                    "-append", "androidboot.hardware=pc androidboot.selinux=permissive "
+                            + "firmware_class.path=/vendor/firmware console=ttyS0,115200 console=tty0 "
+                            + "pc.src=lineage pc.live=1 pc.id=live pc.persist=1 quiet"
             ));
-            if (install) {
-                command.addAll(List.of("-cdrom", iso.toString(), "-boot", "order=dc"));
-            } else {
-                command.addAll(List.of("-boot", "order=c"));
-            }
 
             Path log = paths.home().resolve("qemu.log");
             qemuProcess = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-            status = "Starting headless Android VM (1,024 MB guest RAM). Connecting the in-game mirror...";
+            status = "Booting persistent Android 17 directly with " + guestRamMb
+                    + " MB RAM. The welcome tour opens automatically on first boot...";
             connectVncInBackground(qemuProcess);
             return status;
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            status = "Android VM startup was interrupted.";
-            return status;
         } catch (Exception exception) {
-            status = "Android VM could not start: " + safeMessage(exception);
+            status = "Android 17 VM could not start: " + safeMessage(exception);
             return status;
         }
     }
@@ -291,9 +277,14 @@ public final class PocketDroidEngine {
             }
         } else {
             config.setProperty("qemuPath", "");
+            config.setProperty("bootMode", "android17-persistent-live");
+            config.setProperty("android17IsoPath", paths.iso().toString());
             config.setProperty("isoPath", paths.iso().toString());
+            config.setProperty("kernelPath", paths.kernel().toString());
+            config.setProperty("initrdPath", paths.initrd().toString());
             config.setProperty("diskPath", paths.disk().toString());
             config.setProperty("diskSize", VIRTUAL_DISK_SIZE);
+            config.setProperty("memoryMb", Integer.toString(GUEST_RAM_MB));
             try (var writer = Files.newBufferedWriter(paths.properties())) {
                 config.store(writer, "PocketDroid background Android engine. Blank qemuPath uses automatic detection.");
             }
@@ -311,11 +302,29 @@ public final class PocketDroidEngine {
         return value.trim().toUpperCase(Locale.ROOT);
     }
 
+    private static int safeGuestRamMb(String value) {
+        try {
+            int memory = Integer.parseInt(value);
+            if (memory == 2048 || memory == 4096 || memory == 6144) return memory;
+        } catch (NumberFormatException ignored) {
+            // Use the Android 17 recommended default.
+        }
+        return GUEST_RAM_MB;
+    }
+
+    public static int getGuestRamMb() {
+        try {
+            return safeGuestRamMb(loadConfig(paths()).getProperty("memoryMb", Integer.toString(GUEST_RAM_MB)));
+        } catch (IOException | RuntimeException exception) {
+            return GUEST_RAM_MB;
+        }
+    }
+
     private static String machineWithAcceleration() {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        if (os.contains("win")) return "pc,accel=whpx:tcg";
-        if (os.contains("mac")) return "pc,accel=hvf:tcg";
-        return "pc,accel=kvm:tcg";
+        if (os.contains("win")) return "q35,vmport=off,accel=whpx:tcg";
+        if (os.contains("mac")) return "q35,vmport=off,accel=hvf:tcg";
+        return "q35,vmport=off,accel=kvm:tcg";
     }
 
     private static void requestGuestPowerdown() {

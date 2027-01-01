@@ -30,6 +30,8 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
+import java.util.zip.GZIPInputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.security.MessageDigest;
@@ -52,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.5";
+    private static final String VERSION = "1.3.7";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -60,20 +62,25 @@ public final class PocketDroidSetupApp {
     private static final String QEMU_INSTALLER_SHA512 =
             "ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8";
     private static final long MIN_QEMU_INSTALLER_BYTES = 100L * 1024L * 1024L;
-    private static final String ANDROID_X86_URL = "https://sourceforge.net/projects/android-x86/files/";
-    private static final String BLISS_URL = "https://blissos.org/download.html";
-    private static final long MIN_ISO_BYTES = 100L * 1024L * 1024L;
+    private static final String ANDROID17_ISO_URL =
+            "https://download.capivapp.com.br/ISO/lineageos-pc-latest.iso";
+    private static final String ANDROID17_SHA256_URL = ANDROID17_ISO_URL + ".sha256";
+    private static final long MIN_ISO_BYTES = 2L * 1024L * 1024L * 1024L;
     private static final long RECOMMENDED_FREE_BYTES = 20L * 1024L * 1024L * 1024L;
 
     private final JFrame frame = new JFrame("PocketDroid Setup");
     private final JTextField isoField = new JTextField(42);
-    private final JTextField urlField = new JTextField(42);
     private final JTextField folderField = new JTextField(42);
     private final JComboBox<String> diskSize = new JComboBox<>(new String[]{
             "32 GB — basic Android",
             "64 GB — recommended",
             "128 GB — lots of apps and files",
             "256 GB — large app/media library"
+    });
+    private final JComboBox<String> guestRam = new JComboBox<>(new String[]{
+            "2 GB — experimental",
+            "4 GB — recommended for Android 17",
+            "6 GB — upstream QEMU profile"
     });
     private final JLabel qemuStatus = new JLabel("Checking QEMU…");
     private final JLabel diskStatus = new JLabel("64 GB virtual maximum · sparse disk");
@@ -144,35 +151,14 @@ public final class PocketDroidSetupApp {
         content.add(qemuPanel, gbc);
 
         gbc.gridy++;
-        JPanel isoPanel = section("2  ·  Android installer image");
+        JPanel isoPanel = section("2  ·  Android 17 system image");
         isoField.setEditable(false);
+        isoField.setText("Downloaded automatically when you prepare PocketDroid.");
         styleField(isoField);
         isoPanel.add(isoField, BorderLayout.CENTER);
-        JButton browseIso = button("Browse for ISO…");
-        browseIso.addActionListener(e -> chooseIso());
-        addButton(browseIso);
-        isoPanel.add(browseIso, BorderLayout.EAST);
-
-        JPanel isoBottom = new JPanel(new BorderLayout(8, 6));
-        isoBottom.setOpaque(false);
-        styleField(urlField);
-        urlField.setText("");
-        urlField.setToolTipText("Paste a direct HTTPS link to an .iso file");
-        urlField.putClientProperty("JTextField.placeholderText", "Paste a direct HTTPS .iso download link");
-        JButton downloadIso = button("Download ISO");
-        downloadIso.addActionListener(e -> downloadIso());
-        addButton(downloadIso);
-        isoBottom.add(urlField, BorderLayout.CENTER);
-        isoBottom.add(downloadIso, BorderLayout.EAST);
-        JPanel isoLinks = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        isoLinks.setOpaque(false);
-        isoLinks.add(linkButton("Android-x86 downloads", ANDROID_X86_URL));
-        isoLinks.add(linkButton("Bliss OS download notes", BLISS_URL));
-        JPanel isoSouth = new JPanel(new BorderLayout(4, 5));
-        isoSouth.setOpaque(false);
-        isoSouth.add(isoBottom, BorderLayout.NORTH);
-        isoSouth.add(isoLinks, BorderLayout.SOUTH);
-        isoPanel.add(isoSouth, BorderLayout.SOUTH);
+        JLabel imageInfo = label("Latest LineageOS 24 PC image (Android 17, x86-64). PocketDroid downloads it, verifies SHA-256 and extracts its direct-boot files automatically. No old Android-x86 boot menu or manual ISO selection.");
+        imageInfo.setForeground(new java.awt.Color(166, 181, 205));
+        isoPanel.add(imageInfo, BorderLayout.SOUTH);
         content.add(isoPanel, gbc);
 
         gbc.gridy++;
@@ -191,12 +177,17 @@ public final class PocketDroidSetupApp {
 
         JPanel sizeRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
         sizeRow.setOpaque(false);
-        JLabel sizeLabel = label("Expandable virtual-disk limit:");
+        JLabel sizeLabel = label("Android storage limit:");
         sizeRow.add(sizeLabel);
         diskSize.setSelectedIndex(1);
         diskSize.setFocusable(false);
         diskSize.addActionListener(e -> updateDiskStatus());
         sizeRow.add(diskSize);
+        JLabel ramLabel = label("Guest RAM:");
+        sizeRow.add(ramLabel);
+        guestRam.setSelectedIndex(1);
+        guestRam.setFocusable(false);
+        sizeRow.add(guestRam);
         storagePanel.add(sizeRow, BorderLayout.CENTER);
 
         diskStatus.setForeground(new java.awt.Color(117, 218, 178));
@@ -212,7 +203,7 @@ public final class PocketDroidSetupApp {
         note.gridy++;
         storageNotes.add(freeSpaceStatus, note);
         note.gridy++;
-        JLabel noteText = label("Keep about 20 GB free for setup and first use. The qcow2 file grows only as Android writes data; it does not reserve the full limit now.");
+        JLabel noteText = label("Keep at least 12 GB free. The VHDX grows as Android writes data; apps and settings stay in persistent storage outside Minecraft worlds.");
         noteText.setForeground(new java.awt.Color(166, 181, 205));
         storageNotes.add(noteText, note);
         storagePanel.add(storageNotes, BorderLayout.SOUTH);
@@ -220,9 +211,9 @@ public final class PocketDroidSetupApp {
 
         gbc.gridy++;
         JPanel preparePanel = section("4  ·  Prepare PocketDroid");
-        JLabel prepareText = label("Checks QEMU and the ISO, creates the persistent data disk if needed, and writes pocketdroid.properties.");
+        JLabel prepareText = label("Installs QEMU if needed, downloads and verifies Android 17, extracts its kernel/initrd and persistent-data template, prepares a writable VHDX storage drive and configures direct boot.");
         preparePanel.add(prepareText, BorderLayout.NORTH);
-        JButton prepare = button("Prepare Android VM");
+        JButton prepare = button("Download Android 17 & Prepare");
         prepare.setFont(new Font("Segoe UI", Font.BOLD, 14));
         prepare.addActionListener(e -> prepareVm());
         addButton(prepare);
@@ -234,7 +225,7 @@ public final class PocketDroidSetupApp {
         addButton(openFolder);
         actionRow.add(openFolder);
         preparePanel.add(actionRow, BorderLayout.CENTER);
-        JLabel afterText = label("After preparation: launch Minecraft → right-click the PocketDroid phone → Install Android from ISO.");
+        JLabel afterText = label("After preparation: launch Minecraft → open PocketDroid → Boot Android 17. The welcome tour opens automatically; apps and settings are saved between launches.");
         afterText.setForeground(new java.awt.Color(117, 218, 178));
         preparePanel.add(afterText, BorderLayout.SOUTH);
         content.add(preparePanel, gbc);
@@ -272,7 +263,7 @@ public final class PocketDroidSetupApp {
 
         frame.setContentPane(root);
         appendLog("PocketDroid Setup " + VERSION + " ready.");
-        appendLog("VM RAM: 1,024 MB. Default disk limit: 64 GB. Data stays outside Minecraft saves.");
+        appendLog("VM RAM: " + selectedGuestRamMb() + " MB. Android 17 persistent data stays outside Minecraft saves.");
     }
 
     private JPanel section(String heading) {
@@ -330,16 +321,6 @@ public final class PocketDroidSetupApp {
         actionButtons.add(button);
     }
 
-    private void chooseIso() {
-        JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Choose a bootable Android x86_64 ISO");
-        chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter("ISO disk image (*.iso)", "iso"));
-        if (chooser.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION) {
-            isoField.setText(chooser.getSelectedFile().toPath().toAbsolutePath().toString());
-            appendLog("Selected Android ISO: " + isoField.getText());
-        }
-    }
-
     private void chooseFolder() {
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle("Choose where Android app data will be stored");
@@ -349,67 +330,6 @@ public final class PocketDroidSetupApp {
             folderField.setText(chooser.getSelectedFile().toPath().toAbsolutePath().toString());
             refreshFreeSpace();
         }
-    }
-
-    private void downloadIso() {
-        String address = urlField.getText().trim();
-        if (address.isBlank()) {
-            showError("Paste a direct HTTPS link to an .iso file first.");
-            return;
-        }
-        runTask("Downloading Android ISO…", () -> {
-            URI uri = URI.create(address);
-            if (!"https".equalsIgnoreCase(uri.getScheme())) throw new IOException("For safety, ISO downloads must use HTTPS.");
-            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
-            if (!path.contains(".iso")) throw new IOException("The link must point directly to a file ending in .iso (SourceForge links may end in /download), not a ZIP or web page.");
-            Path destination = defaultDataFolder().resolve("android-x86.iso");
-            Files.createDirectories(destination.getParent());
-            HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
-            connection.setConnectTimeout(15000);
-            connection.setReadTimeout(30000);
-            connection.setInstanceFollowRedirects(true);
-            connection.setRequestProperty("User-Agent", "PocketDroid-Setup/" + VERSION);
-            int response = connection.getResponseCode();
-            if (response < 200 || response >= 300) throw new IOException("Download server returned HTTP " + response);
-            long total = connection.getContentLengthLong();
-            long downloaded = 0;
-            try (InputStream input = connection.getInputStream();
-                 var output = Files.newOutputStream(destination, StandardOpenOption.CREATE,
-                         StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                byte[] buffer = new byte[1024 * 1024];
-                int count;
-                long lastUpdate = 0;
-                while ((count = input.read(buffer)) >= 0) {
-                    if (count == 0) continue;
-                    output.write(buffer, 0, count);
-                    downloaded += count;
-                    if (System.nanoTime() - lastUpdate > 250_000_000L) {
-                        long current = downloaded;
-                        long length = total;
-                        SwingUtilities.invokeLater(() -> {
-                            if (length > 0) {
-                                int value = (int) Math.min(100, current * 100 / length);
-                                progress.setIndeterminate(false);
-                                progress.setValue(value);
-                            } else {
-                                progress.setIndeterminate(true);
-                            }
-                            status.setText("Downloaded " + formatBytes(current)
-                                    + (length > 0 ? " of " + formatBytes(length) : ""));
-                        });
-                        lastUpdate = System.nanoTime();
-                    }
-                }
-            } finally {
-                connection.disconnect();
-            }
-            if (downloaded < MIN_ISO_BYTES) {
-                Files.deleteIfExists(destination);
-                throw new IOException("Downloaded file is too small to be a normal Android installer ISO. It was removed.");
-            }
-            SwingUtilities.invokeLater(() -> isoField.setText(destination.toString()));
-            return "Downloaded Android ISO (" + formatBytes(downloaded) + ") to " + destination;
-        });
     }
 
     private void installQemu() {
@@ -427,60 +347,495 @@ public final class PocketDroidSetupApp {
     }
 
     private void prepareVm() {
-        runTask("Preparing the Android VM…", () -> {
+        runTask("Preparing Android 17 for PocketDroid…", () -> {
             Path qemu = findQemu();
-            if (qemu == null || findQemuImg(qemu) == null) {
-                qemu = installQemuAutomatically();
-            }
+            if (qemu == null || findQemuImg(qemu) == null) qemu = installQemuAutomatically();
             Path qemuImg = findQemuImg(qemu);
             if (qemuImg == null) throw new IOException("qemu-img was not found beside QEMU.");
-            String rawIso = isoField.getText().trim();
-            if (rawIso.isBlank()) throw new IOException("Choose or download a bootable Android x86_64 ISO first.");
-            Path iso = Path.of(rawIso).toAbsolutePath().normalize();
-            if (!Files.isRegularFile(iso) || !iso.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".iso")) {
-                throw new IOException("The selected Android ISO file does not exist or is not an .iso.");
-            }
-            long isoBytes = Files.size(iso);
-            if (isoBytes < MIN_ISO_BYTES) throw new IOException("The selected file is too small to be a valid Android installer ISO.");
 
             Path dataFolder = Path.of(folderField.getText().trim()).toAbsolutePath().normalize();
             Files.createDirectories(dataFolder);
-            FileStore store = Files.getFileStore(dataFolder);
-            long free = store.getUsableSpace();
-            if (free < 8L * 1024L * 1024L * 1024L) {
-                throw new IOException("Less than 8 GB is free on the selected drive. Free some space before installing Android.");
+            long free = Files.getFileStore(dataFolder).getUsableSpace();
+            if (free < 12L * 1024L * 1024L * 1024L) {
+                throw new IOException("At least 12 GB free is required to download Android 17 and prepare persistent storage.");
             }
 
-            Path disk = dataFolder.resolve("android-data.qcow2");
-            String virtualSize = selectedDiskSize();
-            if (Files.exists(disk)) {
-                appendLog("Existing Android data disk found. It will not be replaced or resized.");
+            Path iso = dataFolder.resolve("lineage-pc-android17.iso");
+            String checksum = fetchAndroid17Checksum();
+            if (Files.isRegularFile(iso) && Files.size(iso) >= MIN_ISO_BYTES
+                    && checksum.equalsIgnoreCase(sha256(iso))) {
+                appendLog("Existing Android 17 ISO passed its SHA-256 checksum.");
             } else {
-                appendLog("Creating sparse virtual disk with maximum capacity " + virtualSize + "…");
-                runCommand(List.of(qemuImg.toString(), "create", "-f", "qcow2", disk.toString(), virtualSize),
-                        Duration.ofMinutes(2), this::appendLog);
+                Files.deleteIfExists(iso);
+                downloadAndroid17Iso(iso);
+                if (!checksum.equalsIgnoreCase(sha256(iso))) {
+                    Files.deleteIfExists(iso);
+                    throw new IOException("Android 17 ISO SHA-256 verification failed. The downloaded image was deleted.");
+                }
+                appendLog("Android 17 ISO checksum verified.");
             }
+
+            Path kernel = dataFolder.resolve("lineage-pc-kernel");
+            Path initrd = dataFolder.resolve("lineage-pc-initrd.img");
+            Path pcx = dataFolder.resolve("android17-userdata.pcx");
+            extractIsoFile(iso, "lineage/kernel", kernel);
+            extractIsoFile(iso, "lineage/initrd.img", initrd);
+            extractInitrdFile(initrd, "persist/userdata.pcx", pcx);
+            if (Files.size(kernel) < 1024L * 1024L || Files.size(kernel) > 256L * 1024L * 1024L) {
+                throw new IOException("The Android 17 ISO contains an unexpected kernel size.");
+            }
+            if (Files.size(initrd) < 1024L * 1024L || Files.size(initrd) > 2L * 1024L * 1024L * 1024L) {
+                throw new IOException("The Android 17 ISO contains an unexpected initrd size.");
+            }
+
+            String virtualSize = selectedDiskSize();
+            Path disk = dataFolder.resolve("android17-storage.vhdx");
+            if (!Files.exists(disk)) {
+                appendLog("Creating a dynamic VHDX for the Android 17 image and persistent data…");
+                runCommand(List.of(qemuImg.toString(), "create", "-f", "vhdx", disk.toString(), virtualSize),
+                        Duration.ofMinutes(2), this::appendLog);
+            } else {
+                appendLog("Existing Android 17 VHDX found. Its persistent user data will be preserved.");
+            }
+
+            long requestedDataBytes = Math.max(8L * 1024L * 1024L * 1024L,
+                    selectedDiskBytes() - Files.size(iso) - 1024L * 1024L * 1024L);
+            preparePersistentMedia(disk, iso, pcx, requestedDataBytes);
 
             Properties config = new Properties();
             config.setProperty("qemuPath", qemu.toString());
+            config.setProperty("bootMode", "android17-persistent-live");
+            config.setProperty("android17IsoPath", iso.toString());
             config.setProperty("isoPath", iso.toString());
+            config.setProperty("kernelPath", kernel.toString());
+            config.setProperty("initrdPath", initrd.toString());
             config.setProperty("diskPath", disk.toString());
             config.setProperty("diskSize", virtualSize);
-            config.setProperty("memoryMb", "1024");
+            config.setProperty("memoryMb", Integer.toString(selectedGuestRamMb()));
             config.setProperty("dataFolder", dataFolder.toString());
 
             Path propertiesFile = defaultDataFolder().resolve("pocketdroid.properties");
             Files.createDirectories(propertiesFile.getParent());
             try (BufferedWriter writer = Files.newBufferedWriter(propertiesFile, StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                config.store(writer, "PocketDroid Setup " + VERSION + " — Android VM configuration");
+                config.store(writer, "PocketDroid Setup " + VERSION + " — persistent Android 17 VM");
             }
-
-            return "PocketDroid is prepared. Config: " + propertiesFile
-                    + " | Android ISO: " + isoBytes / (1024L * 1024L) + " MB"
-                    + " | free host space: " + formatBytes(free)
-                    + " | sparse virtual disk: " + virtualSize;
+            SwingUtilities.invokeLater(() -> isoField.setText(iso.toString()));
+            return "Android 17 is prepared for direct persistent boot. Image: " + formatBytes(Files.size(iso))
+                    + " | guest RAM: " + selectedGuestRamMb() + " MB"
+                    + " | persistent VHDX: " + virtualSize + " | config: " + propertiesFile;
         });
+    }
+
+    private long selectedDiskBytes() {
+        String value = selectedDiskSize();
+        long amount = Long.parseLong(value.substring(0, value.length() - 1));
+        return amount * 1024L * 1024L * 1024L;
+    }
+
+    private int selectedGuestRamMb() {
+        return switch (guestRam.getSelectedIndex()) {
+            case 0 -> 2048;
+            case 2 -> 6144;
+            default -> 4096;
+        };
+    }
+
+    private String fetchAndroid17Checksum() throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) URI.create(ANDROID17_SHA256_URL).toURL().openConnection();
+        connection.setConnectTimeout(20000);
+        connection.setReadTimeout(60000);
+        connection.setInstanceFollowRedirects(true);
+        connection.setRequestProperty("User-Agent", "PocketDroid-Setup/" + VERSION);
+        try {
+            int response = connection.getResponseCode();
+            if (response < 200 || response >= 300) throw new IOException("Android 17 checksum server returned HTTP " + response);
+            if (!"https".equalsIgnoreCase(connection.getURL().getProtocol())) {
+                throw new IOException("Android 17 checksum download redirected away from HTTPS.");
+            }
+            String body;
+            try (InputStream input = connection.getInputStream()) {
+                body = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(?i)\\b([a-f0-9]{64})\\b").matcher(body);
+            if (!matcher.find()) throw new IOException("The Android 17 checksum sidecar contains no valid SHA-256 hash.");
+            return matcher.group(1).toLowerCase(Locale.ROOT);
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private void downloadAndroid17Iso(Path destination) throws Exception {
+        Files.createDirectories(destination.getParent());
+        Path partial = destination.resolveSibling(destination.getFileName() + ".part");
+        Files.deleteIfExists(partial);
+        HttpURLConnection connection = (HttpURLConnection) URI.create(ANDROID17_ISO_URL).toURL().openConnection();
+        connection.setConnectTimeout(30000);
+        connection.setReadTimeout(120000);
+        connection.setInstanceFollowRedirects(true);
+        connection.setRequestProperty("User-Agent", "PocketDroid-Setup/" + VERSION);
+        try {
+            int response = connection.getResponseCode();
+            if (response < 200 || response >= 300) throw new IOException("Android 17 image server returned HTTP " + response);
+            if (!"https".equalsIgnoreCase(connection.getURL().getProtocol())) {
+                throw new IOException("Android 17 image download redirected away from HTTPS.");
+            }
+            long total = connection.getContentLengthLong();
+            if (total > 0 && total < MIN_ISO_BYTES) throw new IOException("The Android 17 image response is too small.");
+            long downloaded = 0;
+            appendLog("Downloading the Android 17 x86-64 image (about 3 GB)…");
+            try (InputStream input = connection.getInputStream();
+                 var output = Files.newOutputStream(partial, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                byte[] buffer = new byte[1024 * 1024];
+                int count;
+                long lastUpdate = 0;
+                while ((count = input.read(buffer)) >= 0) {
+                    if (count == 0) continue;
+                    output.write(buffer, 0, count);
+                    downloaded += count;
+                    if (System.nanoTime() - lastUpdate > 500_000_000L) {
+                        long current = downloaded;
+                        long length = total;
+                        SwingUtilities.invokeLater(() -> {
+                            if (length > 0) {
+                                progress.setIndeterminate(false);
+                                progress.setValue((int) Math.min(100, current * 100 / length));
+                            } else {
+                                progress.setIndeterminate(true);
+                            }
+                            status.setText("Downloading Android 17: " + formatBytes(current)
+                                    + (length > 0 ? " / " + formatBytes(length) : ""));
+                        });
+                        lastUpdate = System.nanoTime();
+                    }
+                }
+            }
+            if (downloaded < MIN_ISO_BYTES) throw new IOException("The Android 17 image download is incomplete.");
+            Files.move(partial, destination, StandardCopyOption.REPLACE_EXISTING);
+            appendLog("Downloaded Android 17 image (" + formatBytes(downloaded) + ").");
+        } finally {
+            connection.disconnect();
+            Files.deleteIfExists(partial);
+        }
+    }
+
+    private static String sha256(Path file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = Files.newInputStream(file)) {
+            byte[] buffer = new byte[1024 * 1024];
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                if (count > 0) digest.update(buffer, 0, count);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private record Iso9660Entry(long extentLba, long size, int extendedAttributeBlocks, boolean directory) {}
+
+    private static long unsignedLe32(byte[] bytes, int offset) {
+        return (bytes[offset] & 0xFFL)
+                | ((bytes[offset + 1] & 0xFFL) << 8)
+                | ((bytes[offset + 2] & 0xFFL) << 16)
+                | ((bytes[offset + 3] & 0xFFL) << 24);
+    }
+
+    private static Iso9660Entry parseIsoRecord(byte[] record) throws IOException {
+        if (record.length < 34 || (record[0] & 0xFF) < 34) throw new IOException("Invalid ISO9660 directory record.");
+        long extent = unsignedLe32(record, 2);
+        long size = unsignedLe32(record, 10);
+        int flags = record[25] & 0xFF;
+        int nameLength = record[32] & 0xFF;
+        if (33 + nameLength > (record[0] & 0xFF)) throw new IOException("Invalid ISO9660 filename record.");
+        return new Iso9660Entry(extent, size, record[1] & 0xFF, (flags & 0x02) != 0);
+    }
+
+    private static String isoName(byte[] record) {
+        int length = record[32] & 0xFF;
+        String name = new String(record, 33, length, java.nio.charset.StandardCharsets.US_ASCII);
+        int version = name.indexOf(';');
+        if (version >= 0) name = name.substring(0, version);
+        while (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+        return name.toUpperCase(Locale.ROOT);
+    }
+
+    private static Iso9660Entry findIsoEntry(RandomAccessFile iso, Iso9660Entry directory, String wanted) throws IOException {
+        if (!directory.directory()) throw new IOException("ISO path component is not a directory: " + wanted);
+        long directoryOffset = Math.multiplyExact(directory.extentLba() + directory.extendedAttributeBlocks(), 2048L);
+        long position = 0;
+        while (position < directory.size()) {
+            iso.seek(directoryOffset + position);
+            int recordLength = iso.read();
+            if (recordLength < 0) throw new IOException("Unexpected end of ISO9660 directory.");
+            if (recordLength == 0) {
+                position = ((position / 2048L) + 1L) * 2048L;
+                continue;
+            }
+            if (recordLength < 34 || position + recordLength > directory.size()) {
+                throw new IOException("Invalid ISO9660 directory entry length.");
+            }
+            byte[] record = new byte[recordLength];
+            record[0] = (byte) recordLength;
+            iso.readFully(record, 1, recordLength - 1);
+            int identifierLength = record[32] & 0xFF;
+            if (identifierLength > 1 && isoName(record).equalsIgnoreCase(wanted)) return parseIsoRecord(record);
+            position += recordLength;
+        }
+        throw new IOException("Android 17 ISO is missing /lineage/" + wanted + ".");
+    }
+
+    private static void extractIsoFile(Path isoPath, String path, Path destination) throws IOException {
+        try (RandomAccessFile iso = new RandomAccessFile(isoPath.toFile(), "r")) {
+            if (iso.length() < 17L * 2048L) throw new IOException("The Android 17 ISO is too small to be valid.");
+            byte[] descriptor = new byte[2048];
+            iso.seek(16L * 2048L);
+            iso.readFully(descriptor);
+            if ((descriptor[0] & 0xFF) != 1 || descriptor[1] != 'C' || descriptor[2] != 'D'
+                    || descriptor[3] != '0' || descriptor[4] != '0' || descriptor[5] != '1') {
+                throw new IOException("The image is not a supported ISO9660 disc.");
+            }
+            int rootLength = descriptor[156] & 0xFF;
+            if (rootLength < 34 || 156 + rootLength > descriptor.length) throw new IOException("ISO9660 root directory is invalid.");
+            byte[] rootRecord = java.util.Arrays.copyOfRange(descriptor, 156, 156 + rootLength);
+            Iso9660Entry current = parseIsoRecord(rootRecord);
+            for (String component : path.split("/")) current = findIsoEntry(iso, current, component.toUpperCase(Locale.ROOT));
+            if (current.directory()) throw new IOException("Expected a file in the Android 17 ISO: " + path);
+            long offset = Math.multiplyExact(current.extentLba() + current.extendedAttributeBlocks(), 2048L);
+            long size = current.size();
+            if (size <= 0 || offset < 0 || offset + size > iso.length()) throw new IOException("Invalid ISO file extent: " + path);
+            if (size > 2L * 1024L * 1024L * 1024L) throw new IOException("Android boot file is unexpectedly large.");
+            Files.createDirectories(destination.toAbsolutePath().getParent());
+            iso.seek(offset);
+            try (var output = Files.newOutputStream(destination, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                byte[] buffer = new byte[1024 * 1024];
+                long remaining = size;
+                while (remaining > 0) {
+                    int count = iso.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                    if (count < 0) throw new IOException("The ISO ended while extracting " + path + ".");
+                    output.write(buffer, 0, count);
+                    remaining -= count;
+                }
+            }
+        } catch (ArithmeticException exception) {
+            throw new IOException("The Android 17 ISO contains an invalid file offset.", exception);
+        }
+    }
+
+    private static long findGzipCpioOffset(Path initrd) throws IOException {
+        List<Long> candidates = new ArrayList<>();
+        try (InputStream input = Files.newInputStream(initrd)) {
+            int a = input.read(), b = input.read(), c = input.read();
+            long offset = 0;
+            while (c >= 0) {
+                if (a == 0x1F && b == 0x8B && c == 0x08 && candidates.size() < 64) candidates.add(offset);
+                a = b; b = c; c = input.read(); offset++;
+            }
+        }
+        for (long candidate : candidates) {
+            try (InputStream raw = Files.newInputStream(initrd)) {
+                raw.skipNBytes(candidate);
+                try (GZIPInputStream gzip = new GZIPInputStream(new java.io.BufferedInputStream(raw))) {
+                    byte[] header = new byte[110];
+                    readInputFully(gzip, header);
+                    String magic = new String(header, 0, 6, java.nio.charset.StandardCharsets.US_ASCII);
+                    if ("070701".equals(magic) || "070702".equals(magic)) return candidate;
+                }
+            } catch (IOException ignored) {
+                // A false gzip signature can occur in the microcode prefix.
+            }
+        }
+        throw new IOException("Could not find the Android initrd's compressed CPIO archive.");
+    }
+
+    private static void readInputFully(InputStream input, byte[] bytes) throws IOException {
+        int offset = 0;
+        while (offset < bytes.length) {
+            int count = input.read(bytes, offset, bytes.length - offset);
+            if (count < 0) throw new IOException("Unexpected end of Android initrd archive.");
+            offset += count;
+        }
+    }
+
+    private static void skipInputFully(InputStream input, long bytes) throws IOException {
+        byte[] buffer = new byte[8192];
+        long remaining = bytes;
+        while (remaining > 0) {
+            int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+            if (count < 0) throw new IOException("Unexpected end of Android initrd archive.");
+            remaining -= count;
+        }
+    }
+
+    private static long cpioHex(byte[] header, int offset) throws IOException {
+        try {
+            return Long.parseLong(new String(header, offset, 8, java.nio.charset.StandardCharsets.US_ASCII), 16);
+        } catch (NumberFormatException exception) {
+            throw new IOException("Invalid CPIO header in Android initrd.", exception);
+        }
+    }
+
+    private static void skipCpioPadding(InputStream input, long length) throws IOException {
+        int padding = (int) ((4 - (length & 3)) & 3);
+        skipInputFully(input, padding);
+    }
+
+    private static void extractInitrdFile(Path initrd, String wanted, Path destination) throws IOException {
+        long gzipOffset = findGzipCpioOffset(initrd);
+        try (InputStream raw = Files.newInputStream(initrd)) {
+            raw.skipNBytes(gzipOffset);
+            try (GZIPInputStream gzip = new GZIPInputStream(new java.io.BufferedInputStream(raw))) {
+                while (true) {
+                    byte[] header = new byte[110];
+                    readInputFully(gzip, header);
+                    String magic = new String(header, 0, 6, java.nio.charset.StandardCharsets.US_ASCII);
+                    if (!"070701".equals(magic) && !"070702".equals(magic)) {
+                        throw new IOException("Invalid newc CPIO entry in Android initrd.");
+                    }
+                    long size = cpioHex(header, 54);
+                    long nameSize = cpioHex(header, 94);
+                    if (nameSize < 1 || nameSize > 1024L * 1024L || size > 1024L * 1024L * 1024L) {
+                        throw new IOException("Unexpected entry size in Android initrd.");
+                    }
+                    byte[] nameBytes = new byte[(int) nameSize];
+                    readInputFully(gzip, nameBytes);
+                    String name = new String(nameBytes, 0, nameBytes.length - 1, java.nio.charset.StandardCharsets.UTF_8);
+                    skipCpioPadding(gzip, 110L + nameSize);
+                    if ("TRAILER!!!".equals(name)) break;
+                    if (wanted.equals(name)) {
+                        Files.createDirectories(destination.toAbsolutePath().getParent());
+                        try (var output = Files.newOutputStream(destination, StandardOpenOption.CREATE,
+                                StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                            byte[] buffer = new byte[64 * 1024];
+                            long remaining = size;
+                            while (remaining > 0) {
+                                int count = gzip.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                                if (count < 0) throw new IOException("Truncated Android userdata template.");
+                                output.write(buffer, 0, count);
+                                remaining -= count;
+                            }
+                        }
+                        return;
+                    }
+                    skipInputFully(gzip, size);
+                    skipCpioPadding(gzip, size);
+                }
+            }
+        }
+        throw new IOException("The Android initrd does not contain " + wanted + ".");
+    }
+
+    private static String psLiteral(String value) {
+        return "'" + value.replace("'", "''") + "'";
+    }
+
+    private void preparePersistentMedia(Path vhdx, Path iso, Path pcx, long requestedDataBytes) throws Exception {
+        Path scriptPath = defaultDataFolder().resolve("prepare-android17-storage.ps1");
+        Path logPath = defaultDataFolder().resolve("prepare-android17-storage.log");
+        Files.createDirectories(scriptPath.getParent());
+        String script = """
+                $ErrorActionPreference = 'Stop'
+                $ImagePath = %s
+                $IsoPath = %s
+                $PcxPath = %s
+                $LogPath = %s
+                $RequestedDataBytes = [long]%d
+                $mountedByUs = $false
+                try {
+                    $image = Get-DiskImage -ImagePath $ImagePath -ErrorAction SilentlyContinue
+                    if (-not $image -or -not $image.Attached) {
+                        Mount-DiskImage -ImagePath $ImagePath -StorageType VHDX -ErrorAction Stop | Out-Null
+                        $mountedByUs = $true
+                    }
+                    $disk = Get-DiskImage -ImagePath $ImagePath | Get-Disk
+                    if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+                    if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false }
+
+                    if ($disk.PartitionStyle -eq 'RAW') {
+                        Initialize-Disk -Number $disk.Number -PartitionStyle GPT -ErrorAction Stop | Out-Null
+                        $partition = New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
+                        Format-Volume -Partition $partition -FileSystem exFAT -NewFileSystemLabel 'LINEAGE' -AllocationUnitSize 131072 -Confirm:$false -Force | Out-Null
+                    } else {
+                        $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
+                        if (-not $partition) { throw 'The existing Android 17 VHDX has no usable partition.' }
+                        if (-not $partition.DriveLetter) {
+                            $used = @(Get-Volume | Where-Object { $_.DriveLetter } | Select-Object -ExpandProperty DriveLetter)
+                            $available = @('R','S','T','U','V','W','X','Y','Z','F','G','H','I') | Where-Object { $used -notcontains $_ } | Select-Object -First 1
+                            if (-not $available) { throw 'No free drive letter is available for the Android 17 storage volume.' }
+                            $partition = Set-Partition -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -NewDriveLetter $available -PassThru
+                        }
+                        $volume = Get-Volume -DriveLetter $partition.DriveLetter -ErrorAction Stop
+                        if ($volume.FileSystem -ne 'exFAT') { throw 'The existing Android 17 storage volume is not exFAT. It was not reformatted to protect your data.' }
+                    }
+
+                    $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
+                    if (-not $partition.DriveLetter) { throw 'Windows did not assign a drive letter to Android 17 storage.' }
+                    $volumeRoot = "$($partition.DriveLetter):\"
+                    $isoDestination = Join-Path $volumeRoot 'lineage-pc.iso'
+                    Copy-Item -LiteralPath $IsoPath -Destination $isoDestination -Force
+                    $persistDirectory = Join-Path $volumeRoot 'LineageOS'
+                    New-Item -ItemType Directory -Path $persistDirectory -Force | Out-Null
+                    $userdataPath = Join-Path $persistDirectory 'userdata.img'
+
+                    $availableDataBytes = [long]$disk.Size - [long](Get-Item -LiteralPath $isoDestination).Length - 1073741824
+                    $targetDataBytes = [Math]::Min($RequestedDataBytes, $availableDataBytes)
+                    if (-not (Test-Path -LiteralPath $userdataPath)) {
+                        $pcx = [System.IO.File]::ReadAllBytes($PcxPath)
+                        if ($pcx.Length -lt 16 -or [System.Text.Encoding]::ASCII.GetString($pcx,0,4) -ne 'PCX1') {
+                            throw 'The Android 17 persistent-data template is invalid.'
+                        }
+                        $templateSize = [BitConverter]::ToUInt64($pcx,4)
+                        if ($targetDataBytes -lt [long]$templateSize) { throw 'The selected VHDX does not have enough room for Android persistent data.' }
+                        $stream = [System.IO.File]::Open($userdataPath,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None)
+                        try {
+                            $stream.SetLength($targetDataBytes)
+                            $cursor = 12
+                            while ($cursor + 12 -le $pcx.Length) {
+                                $position = [BitConverter]::ToUInt64($pcx,$cursor); $cursor += 8
+                                $length = [BitConverter]::ToUInt32($pcx,$cursor); $cursor += 4
+                                if ($length -eq 0) { break }
+                                if ($length -gt 1048576 -or $position + $length -gt $templateSize -or $cursor + $length -gt $pcx.Length) {
+                                    throw 'The Android 17 persistent-data template has an invalid record.'
+                                }
+                                $stream.Position = [long]$position
+                                $stream.Write($pcx,$cursor,[int]$length)
+                                $cursor += [int]$length
+                            }
+                            $stream.Flush($true)
+                        } finally { $stream.Dispose() }
+                    } else {
+                        $existingLength = (Get-Item -LiteralPath $userdataPath).Length
+                        if ($targetDataBytes -gt $existingLength) {
+                            $stream = [System.IO.File]::Open($userdataPath,[System.IO.FileMode]::Open,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None)
+                            try { $stream.SetLength($targetDataBytes); $stream.Flush($true) } finally { $stream.Dispose() }
+                        }
+                    }
+                    [System.IO.File]::WriteAllText($LogPath, 'Android 17 ISO and persistent userdata are ready on ' + $volumeRoot)
+                } catch {
+                    [System.IO.File]::WriteAllText($LogPath, 'ERROR: ' + $_.Exception.Message)
+                    if ($mountedByUs) { Dismount-DiskImage -ImagePath $ImagePath -ErrorAction SilentlyContinue }
+                    exit 1
+                }
+                if ($mountedByUs) { Dismount-DiskImage -ImagePath $ImagePath -ErrorAction Stop }
+                exit 0
+                """.formatted(psLiteral(vhdx.toString()), psLiteral(iso.toString()), psLiteral(pcx.toString()),
+                psLiteral(logPath.toString()), requestedDataBytes);
+        Files.writeString(scriptPath, script, java.nio.charset.StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+
+        String childArgs = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath.toString() + "\"";
+        String command = "$child = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList "
+                + psLiteral(childArgs) + "; if ($null -eq $child) { exit 1 }; exit $child.ExitCode";
+        appendLog("Windows will ask permission to prepare the Android 17 VHDX storage drive.");
+        try {
+            runCommand(List.of("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command),
+                    Duration.ofMinutes(20), this::appendLog);
+        } catch (Exception exception) {
+            if (Files.isRegularFile(logPath)) appendLog(Files.readString(logPath));
+            throw new IOException("Could not prepare Android 17 storage. Close Minecraft and approve the Windows permission prompt. "
+                    + safeMessage(exception), exception);
+        }
+        if (Files.isRegularFile(logPath)) appendLog(Files.readString(logPath));
     }
 
     private void runTask(String title, Task task) {
