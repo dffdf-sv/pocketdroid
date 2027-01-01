@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.21";
+    private static final String VERSION = "1.3.22";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -857,15 +857,33 @@ public final class PocketDroidSetupApp {
                     $mountedByUs = $true
 
                     # Mount-DiskImage can return before the Storage provider has
-                    # published the virtual disk. Poll for a real numeric disk
-                    # number before generating any DiskPart SELECT DISK command.
+                    # published the virtual disk. Poll for a valid disk number
+                    # before generating any DiskPart SELECT DISK command.
                     $disk = $null
+                    $diskNumber = -1
                     for ($attempt = 0; $attempt -lt 30; $attempt++) {
                         try {
                             $image = Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop
                             $candidate = @($image | Get-Disk -ErrorAction Stop) | Select-Object -First 1
-                            if ($null -ne $candidate -and $null -ne $candidate.Number -and
-                                [string]$candidate.Number -match '^\d+
+                            $candidateNumber = -1
+                            if ($null -ne $candidate -and
+                                [int]::TryParse([string]$candidate.Number, [ref]$candidateNumber) -and
+                                $candidateNumber -ge 0) {
+                                $disk = $candidate
+                                $diskNumber = $candidateNumber
+                                break
+                            }
+                        } catch {
+                            # Storage enumeration can lag behind the mount operation.
+                        }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    if ($null -eq $disk -or $diskNumber -lt 0) {
+                        throw 'Windows mounted the Android 17 VHDX but did not publish a usable disk number. The VHDX was left unchanged. Close File Explorer windows showing its drive and retry.'
+                    }
+                    [System.IO.File]::AppendAllText($LogPath, 'Mounted Android 17 VHDX as Windows disk ' + $diskNumber + '.' + [Environment]::NewLine)
+                    if ($disk.IsOffline) { Set-Disk -Number $diskNumber -IsOffline $false -ErrorAction Stop }
+                    if ($disk.IsReadOnly) { Set-Disk -Number $diskNumber -IsReadOnly $false -ErrorAction Stop }
 
                     # Use DiskPart as the source of truth for partition discovery.
                     # A new expandable VHDX is RAW and has no partition yet; older
