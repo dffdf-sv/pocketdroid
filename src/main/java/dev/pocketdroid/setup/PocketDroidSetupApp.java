@@ -846,7 +846,7 @@ public final class PocketDroidSetupApp {
                         Where-Object { $usedLetters -notcontains $_ } | Select-Object -First 1
                     if (-not $availableLetter) { throw 'No free drive letter is available for Android 17 storage.' }
 
-                    $diskpartExe = Join-Path $env:SystemRoot 'System32\diskpart.exe'
+                    $diskpartExe = Join-Path $env:SystemRoot 'System32\\diskpart.exe'
                     $probeFile = Join-Path $env:TEMP ('pocketdroid-probe-' + [guid]::NewGuid().ToString('N') + '.txt')
                     [System.IO.File]::WriteAllLines($probeFile, @('select disk ' + $disk.Number, 'list partition', 'exit'), [System.Text.Encoding]::ASCII)
                     $probeOutput = & $diskpartExe /s $probeFile 2>&1
