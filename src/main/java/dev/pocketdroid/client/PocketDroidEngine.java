@@ -40,8 +40,6 @@ public final class PocketDroidEngine {
     private static final int QMP_PORT = 4444;
     public static final String VIRTUAL_DISK_SIZE = "64G";
 
-    private static final int PHONE_VIEW_WIDTH = 312;
-    private static final int PHONE_VIEW_HEIGHT = 580;
     private static final Identifier MIRROR_TEXTURE = Identifier.fromNamespaceAndPath("pocketdroid", "dynamic/android_mirror");
     private static final AtomicReference<Frame> FRAME = new AtomicReference<>();
 
@@ -228,13 +226,24 @@ public final class PocketDroidEngine {
         return status;
     }
 
-    public static void click(int x, int y) {
+    public static void clickNormalized(float xFraction, float yFraction) {
         VncClient client = vncClient;
         Frame frame = FRAME.get();
-        if (client == null || frame == null) return;
-        int mappedX = Math.max(0, Math.min(frame.width() - 1, x * frame.width() / PHONE_VIEW_WIDTH));
-        int mappedY = Math.max(0, Math.min(frame.height() - 1, y * frame.height() / PHONE_VIEW_HEIGHT));
+        if (client == null || frame == null || !Float.isFinite(xFraction) || !Float.isFinite(yFraction)) return;
+        float x = Math.max(0.0F, Math.min(1.0F, xFraction));
+        float y = Math.max(0.0F, Math.min(1.0F, yFraction));
+        int mappedX = Math.max(0, Math.min(frame.width() - 1, Math.round(x * (frame.width() - 1))));
+        int mappedY = Math.max(0, Math.min(frame.height() - 1, Math.round(y * (frame.height() - 1))));
         client.click(mappedX, mappedY);
+    }
+
+    /**
+     * Android-x86 accepts Alt+F12 to rotate right and Alt+F11 to rotate back.
+     * The user-facing R key toggles these guest shortcuts.
+     */
+    public static void rotateDisplayTo(boolean landscape) {
+        VncClient client = vncClient;
+        if (client != null) client.keyChord(0xFFE9, landscape ? 0xFFC9 : 0xFFC8);
     }
 
     public static void key(int keysym) {
@@ -676,19 +685,31 @@ public final class PocketDroidEngine {
 
         synchronized void keyTap(int keysym) {
             try {
-                output.writeByte(4);
-                output.writeByte(1);
-                output.writeShort(0);
-                output.writeInt(keysym);
-                output.flush();
-                output.writeByte(4);
-                output.writeByte(0);
-                output.writeShort(0);
-                output.writeInt(keysym);
+                writeKey(keysym, true);
+                writeKey(keysym, false);
                 output.flush();
             } catch (IOException ignored) {
                 // The viewer reports a disconnect in its status text.
             }
+        }
+
+        synchronized void keyChord(int modifierKeysym, int keyKeysym) {
+            try {
+                writeKey(modifierKeysym, true);
+                writeKey(keyKeysym, true);
+                writeKey(keyKeysym, false);
+                writeKey(modifierKeysym, false);
+                output.flush();
+            } catch (IOException ignored) {
+                // The guest may not be connected yet or may have disconnected.
+            }
+        }
+
+        private void writeKey(int keysym, boolean down) throws IOException {
+            output.writeByte(4);
+            output.writeByte(down ? 1 : 0);
+            output.writeShort(0);
+            output.writeInt(keysym);
         }
 
         @Override

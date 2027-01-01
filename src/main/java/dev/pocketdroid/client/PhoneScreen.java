@@ -33,6 +33,10 @@ public final class PhoneScreen extends Screen {
     private static final int PANEL = 0xFF202432;
     private static final int PURPLE = 0xFF5865F2;
     private static final int GREEN = 0xFF21C58E;
+    private static final int LANDSCAPE_WIDTH = 640;
+    private static final int LANDSCAPE_HEIGHT = 340;
+
+    private static boolean landscapeMirrorMode;
 
     private final Page page;
     private String statusMessage = "";
@@ -47,6 +51,11 @@ public final class PhoneScreen extends Screen {
     private int mirrorRenderTop = 30;
     private int mirrorRenderWidth = 312;
     private int mirrorRenderHeight = 580;
+    private int landscapeRenderLeft = 30;
+    private int landscapeRenderTop = 10;
+    private int landscapeRenderWidth = 600;
+    private int landscapeRenderHeight = 320;
+    private boolean suppressRotationCharacter;
 
     public PhoneScreen() {
         this(Page.MIRROR);
@@ -65,14 +74,17 @@ public final class PhoneScreen extends Screen {
     @Override
     protected void init() {
         super.init();
-        // Fit the complete handset inside the GUI viewport. Preserve its portrait
-        // aspect ratio, shrink for small windows, and never upscale beyond native size.
+        // Fit the handset in its current orientation. The phone never upscales
+        // beyond its native design size and keeps its aspect ratio in either mode.
+        boolean landscape = page == Page.MIRROR && landscapeMirrorMode;
+        float footprintWidth = landscape ? 650.0F : 355.0F;
+        float footprintHeight = landscape ? 355.0F : 640.0F;
         float availableWidth = Math.max(1.0F, this.width - 32.0F);
         float availableHeight = Math.max(1.0F, this.height - 32.0F);
-        uiScale = Math.min(1.0F, Math.min(availableWidth / 355.0F, availableHeight / 640.0F));
+        uiScale = Math.min(1.0F, Math.min(availableWidth / footprintWidth, availableHeight / footprintHeight));
         uiScale = Math.max(0.05F, uiScale);
-        phoneLeft = Math.round((this.width - 355.0F * uiScale) / 2.0F + 5.0F * uiScale);
-        phoneTop = Math.round((this.height - 640.0F * uiScale) / 2.0F);
+        phoneLeft = Math.round((this.width - footprintWidth * uiScale) / 2.0F + 5.0F * uiScale);
+        phoneTop = Math.round((this.height - footprintHeight * uiScale) / 2.0F);
     }
 
     private void go(Page target) {
@@ -85,6 +97,13 @@ public final class PhoneScreen extends Screen {
         graphics.pose().pushMatrix();
         graphics.pose().translate((float) phoneLeft, (float) phoneTop);
         graphics.pose().scale(uiScale, uiScale);
+
+        if (page == Page.MIRROR && landscapeMirrorMode) {
+            renderLandscapePhone(graphics);
+            graphics.pose().popMatrix();
+            super.render(graphics, mouseX, mouseY, partialTick);
+            return;
+        }
 
         // Polished aluminium frame, black glass bezel, camera island and side buttons.
         roundRect(graphics, -5, 4, 350, 632, 46, 0xFF050609);
@@ -116,6 +135,42 @@ public final class PhoneScreen extends Screen {
         if (page != Page.MIRROR) drawGestureBar(graphics);
         graphics.pose().popMatrix();
         super.render(graphics, mouseX, mouseY, partialTick);
+    }
+
+    private void renderLandscapePhone(GuiGraphics g) {
+        // Horizontal handset shell. Its Android framebuffer is rendered directly
+        // in landscape coordinates, so text and touch targets stay upright.
+        roundRect(g, -5, 4, 650, 332, 46, 0xFF050609);
+        roundRect(g, 0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT, 43, 0xFF929AA8);
+        roundRect(g, 3, 3, 634, 334, 40, 0xFF151923);
+        roundRect(g, 8, 8, 624, 324, 35, DARK);
+        roundRect(g, 2, 140, 5, 58, 2, 0xFF737D8B);
+        roundRect(g, 633, 132, 4, 54, 2, 0xFF737D8B);
+        roundRect(g, 633, 198, 4, 34, 2, 0xFF737D8B);
+        roundRect(g, 8, 143, 16, 54, 8, 0xFF050609);
+        circle(g, 16, 170, 4, 0xFF182C42);
+        circle(g, 16, 170, 2, 0xFF315C79);
+
+        g.fill(30, 10, 630, 330, 0xFF000000);
+        renderLandscapeMirror(g);
+    }
+
+    private void renderLandscapeMirror(GuiGraphics g) {
+        PocketDroidEngine.Frame frame = PocketDroidEngine.latestFrame();
+        Identifier texture = PocketDroidEngine.updateTexture();
+        if (frame != null && texture != null) {
+            updateLandscapeMirrorBounds(frame);
+            g.fill(landscapeRenderLeft, landscapeRenderTop,
+                    landscapeRenderLeft + landscapeRenderWidth, landscapeRenderTop + landscapeRenderHeight, 0xFF000000);
+            g.blit(RenderPipelines.GUI_TEXTURED, texture, landscapeRenderLeft, landscapeRenderTop, 0.0F, 0.0F,
+                    landscapeRenderWidth, landscapeRenderHeight, frame.width(), frame.height());
+            return;
+        }
+
+        g.drawCenteredString(this.font, "POCKETDROID ANDROID", 330, 106, WHITE);
+        g.drawCenteredString(this.font, "Landscape mode · press R to return to portrait", 330, 130, MUTED);
+        g.drawCenteredString(this.font, PocketDroidEngine.getStatus(), 330, 156, GREEN);
+        drawButton(g, 160, 190, 340, 44, "Start Android / reconnect", 0xFF276E5C);
     }
 
     private void drawWallpaper(GuiGraphics g) {
@@ -209,18 +264,19 @@ public final class PhoneScreen extends Screen {
 
 
     private void updateMirrorBounds(PocketDroidEngine.Frame frame) {
-        if (frame == null || frame.width() <= 0 || frame.height() <= 0) {
-            mirrorRenderLeft = 14;
-            mirrorRenderTop = 30;
-            mirrorRenderWidth = 312;
-            mirrorRenderHeight = 580;
-            return;
-        }
-        float fit = Math.min(312.0F / frame.width(), 580.0F / frame.height());
-        mirrorRenderWidth = Math.max(1, Math.round(frame.width() * fit));
-        mirrorRenderHeight = Math.max(1, Math.round(frame.height() * fit));
-        mirrorRenderLeft = 14 + (312 - mirrorRenderWidth) / 2;
-        mirrorRenderTop = 30 + (580 - mirrorRenderHeight) / 2;
+        // Fill the portrait glass completely. The QEMU EDID requests 480x854;
+        // this also fills the installer menu if its bootloader temporarily uses 4:3.
+        mirrorRenderLeft = 14;
+        mirrorRenderTop = 30;
+        mirrorRenderWidth = 312;
+        mirrorRenderHeight = 580;
+    }
+
+    private void updateLandscapeMirrorBounds(PocketDroidEngine.Frame frame) {
+        landscapeRenderLeft = 30;
+        landscapeRenderTop = 10;
+        landscapeRenderWidth = 600;
+        landscapeRenderHeight = 320;
     }
 
     private void renderApp(GuiGraphics g) {
@@ -478,24 +534,41 @@ public final class PhoneScreen extends Screen {
         double mouseX = event.x();
         double mouseY = event.y();
         int button = event.button();
-        if (button != GLFW.GLFW_MOUSE_BUTTON_1 || !hit(mouseX, mouseY, 8, 8, 324, 624)) {
+        boolean landscapeMirror = page == Page.MIRROR && landscapeMirrorMode;
+        if (button != GLFW.GLFW_MOUSE_BUTTON_1
+                || !hit(mouseX, mouseY, landscapeMirror ? 0 : 8, landscapeMirror ? 0 : 8,
+                landscapeMirror ? LANDSCAPE_WIDTH : 324, landscapeMirror ? LANDSCAPE_HEIGHT : 624)) {
             return super.mouseClicked(event, doubleClick);
         }
         if (page == Page.MIRROR) {
             PocketDroidEngine.Frame frame = PocketDroidEngine.latestFrame();
             if (frame == null) {
-                if (hit(mouseX, mouseY, 22, 284, 296, 48)) statusMessage = PocketDroidEngine.startInstaller();
-                else if (hit(mouseX, mouseY, 22, 344, 296, 48)) statusMessage = PocketDroidEngine.startInstalledAndroid();
-                else if (hit(mouseX, mouseY, 22, 404, 296, 44)) statusMessage = PocketDroidEngine.stop();
+                if (landscapeMirror) {
+                    if (hit(mouseX, mouseY, 160, 190, 340, 44)) statusMessage = PocketDroidEngine.startInstalledAndroid();
+                } else {
+                    if (hit(mouseX, mouseY, 22, 284, 296, 48)) statusMessage = PocketDroidEngine.startInstaller();
+                    else if (hit(mouseX, mouseY, 22, 344, 296, 48)) statusMessage = PocketDroidEngine.startInstalledAndroid();
+                    else if (hit(mouseX, mouseY, 22, 404, 296, 44)) statusMessage = PocketDroidEngine.stop();
+                }
             } else {
-                updateMirrorBounds(frame);
-                if (hit(mouseX, mouseY, mirrorRenderLeft, mirrorRenderTop,
-                        mirrorRenderWidth, mirrorRenderHeight)) {
-                    int localX = (int) ((mouseX - phoneLeft) / uiScale);
-                    int localY = (int) ((mouseY - phoneTop) / uiScale);
-                    int touchX = (localX - mirrorRenderLeft) * 312 / mirrorRenderWidth;
-                    int touchY = (localY - mirrorRenderTop) * 580 / mirrorRenderHeight;
-                    PocketDroidEngine.click(touchX, touchY);
+                int localX = (int) ((mouseX - phoneLeft) / uiScale);
+                int localY = (int) ((mouseY - phoneTop) / uiScale);
+                if (landscapeMirror) {
+                    updateLandscapeMirrorBounds(frame);
+                    if (hit(mouseX, mouseY, landscapeRenderLeft, landscapeRenderTop,
+                            landscapeRenderWidth, landscapeRenderHeight)) {
+                        float xFraction = (localX - landscapeRenderLeft) / (float) landscapeRenderWidth;
+                        float yFraction = (localY - landscapeRenderTop) / (float) landscapeRenderHeight;
+                        PocketDroidEngine.clickNormalized(xFraction, yFraction);
+                    }
+                } else {
+                    updateMirrorBounds(frame);
+                    if (hit(mouseX, mouseY, mirrorRenderLeft, mirrorRenderTop,
+                            mirrorRenderWidth, mirrorRenderHeight)) {
+                        float xFraction = (localX - mirrorRenderLeft) / (float) mirrorRenderWidth;
+                        float yFraction = (localY - mirrorRenderTop) / (float) mirrorRenderHeight;
+                        PocketDroidEngine.clickNormalized(xFraction, yFraction);
+                    }
                 }
             }
             return true;
@@ -616,6 +689,13 @@ public final class PhoneScreen extends Screen {
         int scanCode = event.scancode();
         int modifiers = event.modifiers();
         if (page == Page.MIRROR) {
+            if (keyCode == GLFW.GLFW_KEY_R) {
+                landscapeMirrorMode = !landscapeMirrorMode;
+                PocketDroidEngine.rotateDisplayTo(landscapeMirrorMode);
+                suppressRotationCharacter = true;
+                init();
+                return true;
+            }
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
                 Minecraft.getInstance().setScreen(null);
                 return true;
@@ -664,6 +744,11 @@ public final class PhoneScreen extends Screen {
     @Override
     public boolean charTyped(CharacterEvent event) {
         int codePoint = event.codepoint();
+        if (page == Page.MIRROR && suppressRotationCharacter
+                && Character.toLowerCase(codePoint) == 'r') {
+            suppressRotationCharacter = false;
+            return true;
+        }
         if (page == Page.MIRROR && Character.isValidCodePoint(codePoint) && !Character.isISOControl(codePoint)) {
             int keysym = codePoint <= 0xFF ? codePoint : (0x01000000 | codePoint);
             PocketDroidEngine.key(keysym);
