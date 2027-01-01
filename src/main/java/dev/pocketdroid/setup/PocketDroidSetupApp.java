@@ -856,7 +856,7 @@ public final class PocketDroidSetupApp {
                     if ($probeExitCode -ne 0 -or $probeText -match '(?i)(DiskPart has encountered an error|Virtual Disk Service error)') {
                         throw ('Windows could not inspect the Android 17 VHDX partitions: ' + $probeText.Trim())
                     }
-                    $partitionMatches = [regex]::Matches($probeText, '(?im)^\s*Partition\s+(\d+)\s+')
+                    $partitionMatches = [regex]::Matches($probeText, '(?im)^\\s*Partition\\s+(\\d+)\\s+')
 
                     $partition = Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue |
                         Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
