@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.16";
+    private static final String VERSION = "1.3.17";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -798,21 +798,44 @@ public final class PocketDroidSetupApp {
                         throw 'The VHDX is stored in an EFS-encrypted folder. Move the PocketDroid data folder to a non-encrypted folder.'
                     }
                     # The legacy disk may still be mounted by Windows after an
-                    # interrupted setup. Keep the image file, but release its stale
-                    # System mount before QEMU later opens it as a virtual disk.
-                    $LegacyImagePath = $ImagePath -replace 'android17-storage-windows\.vhdx
-                    if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
-                    if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false }
+                    # interrupted setup. Keep the file, but release stale mounts.
+                    $LegacyImagePath = $ImagePath.Replace('android17-storage-windows.vhdx', 'android17-storage.vhdx')
 
-                    $needsFormat = $disk.PartitionStyle -eq 'RAW'
-                    if ($needsFormat) {
-                        Initialize-Disk -Number $disk.Number -PartitionStyle GPT -ErrorAction Stop | Out-Null
-                        $partition = New-Partition -DiskNumber $disk.Number -UseMaximumSize -ErrorAction Stop
-                    } else {
-                        $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
-                        if (-not $partition) { throw 'The existing Android 17 VHDX has no usable partition.' }
+                    # Never detach a virtual disk while QEMU is using it.
+                    $qemuProcesses = @(Get-CimInstance Win32_Process -Filter "Name = 'qemu-system-x86_64.exe'" -ErrorAction SilentlyContinue)
+                    foreach ($qemuProcess in $qemuProcesses) {
+                        if ($qemuProcess.CommandLine -and (
+                            $qemuProcess.CommandLine.IndexOf($ImagePath, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                            $qemuProcess.CommandLine.IndexOf($LegacyImagePath, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+                            throw 'PocketDroid Android is still running and has the storage disk open. Close Minecraft or use Stop Android VM, then retry Setup.'
+                        }
                     }
 
+                    $staleImages = @($ImagePath, $LegacyImagePath) | Select-Object -Unique
+                    foreach ($stalePath in $staleImages) {
+                        if (-not (Test-Path -LiteralPath $stalePath)) { continue }
+                        $staleImage = Get-DiskImage -ImagePath $stalePath -ErrorAction SilentlyContinue
+                        if ($staleImage -and $staleImage.Attached) {
+                            Dismount-DiskImage -ImagePath $stalePath -ErrorAction Stop | Out-Null
+                            $detached = $false
+                            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                                $checkImage = Get-DiskImage -ImagePath $stalePath -ErrorAction SilentlyContinue
+                                if (-not $checkImage -or -not $checkImage.Attached) {
+                                    $detached = $true
+                                    break
+                                }
+                                Start-Sleep -Milliseconds 500
+                            }
+                            if (-not $detached) {
+                                throw ('Windows still has the virtual disk mounted: ' + $stalePath + '. Close File Explorer windows using its drive and retry.')
+                            }
+                            [System.IO.File]::AppendAllText($LogPath, 'Released stale Windows mount: ' + $stalePath + [Environment]::NewLine)
+                        }
+                    }
+
+                    Mount-DiskImage -ImagePath $ImagePath -StorageType VHDX -ErrorAction Stop | Out-Null
+                    $mountedByUs = $true
+                    $disk = Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop | Get-Disk
                     # Do not rely on -AssignDriveLetter: Windows can finish mounting the
                     # VHDX before the Storage provider publishes the new letter. Assign
                     # one explicitly, then re-query until the provider sees it.
