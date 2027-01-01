@@ -776,7 +776,7 @@ public final class PocketDroidSetupApp {
                         $diskpartFile = Join-Path $env:TEMP ('pocketdroid-vhdx-' + [guid]::NewGuid().ToString('N') + '.txt')
                         $diskpartCommand = 'create vdisk file="' + $ImagePath + '" maximum=' + $MaximumSizeMb + ' type=expandable'
                         [System.IO.File]::WriteAllLines($diskpartFile, @($diskpartCommand, 'exit'), [System.Text.Encoding]::ASCII)
-                        $diskpartOutput = & "$env:SystemRoot\System32\diskpart.exe" /s $diskpartFile 2>&1
+                        $diskpartOutput = & "$env:SystemRoot\\System32\\diskpart.exe" /s $diskpartFile 2>&1
                         $diskpartExitCode = $LASTEXITCODE
                         $diskpartText = ($diskpartOutput | Out-String)
                         Remove-Item -LiteralPath $diskpartFile -Force -ErrorAction SilentlyContinue
