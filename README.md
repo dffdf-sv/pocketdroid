@@ -8,6 +8,10 @@ PocketDroid adds a realistic handset to Minecraft and displays a live mirror of 
 - NeoForge 21.11.48
 - Java 21
 
+## Windows compatibility
+
+PocketDroid Setup targets Windows 11 Home and Windows 11 Pro. It uses QEMU plus Windows PowerShell and the built-in VHDX storage cmdlets; it does not require the Hyper-V management role. QEMU can use available host acceleration and falls back to software emulation when it is unavailable.
+
 ## Windows setup app
 
 The PocketDroid Setup companion app automates the Windows preparation steps:
@@ -78,7 +82,7 @@ The QEMU VNC and QMP endpoints bind to 127.0.0.1 only; they are not exposed to y
 ## Mirroring and interaction
 
 - The Minecraft handset shows the Android guest framebuffer from PocketDroid's own QEMU VM. QEMU advertises a 480×854 portrait display mode to Android. The handset keeps its portrait aspect ratio, shrinks to fit small windows, and never enlarges beyond native UI size. The Android framebuffer is fitted without stretching or cropping.
-- Mouse clicks and typed keyboard characters are forwarded to the guest using the local VNC connection. The captured texture uses a nearest-neighbour GPU sampler to keep pixels crisp instead of applying blur. VNC RGB channels are decoded from the server's actual pixel-format declaration to avoid colour-channel errors.
+- Mouse input is mapped to the full Android framebuffer and delivered through QEMU's absolute-coordinate USB tablet. PocketDroid configures Android to classify that device as a touchscreen, so clicks act like finger taps and held movement acts like a finger drag. Typed keyboard characters are forwarded through the local VNC connection. The captured texture uses a nearest-neighbour GPU sampler to keep pixels crisp instead of applying blur. VNC RGB channels are decoded from the server's actual pixel-format declaration to avoid colour-channel errors.
 - Android remains on its own launcher/home screen unless you open something yourself inside the mirrored screen.
 - Closing the Minecraft phone screen does not stop QEMU. Use F12 from the mirror view to stop it. PocketDroid sends an ACPI/QMP shutdown request first, then uses a forced stop only if the guest does not exit.
 - Installed APKs and files are stored on the background qcow2 disk, not in a Minecraft world or in the mod JAR.
