@@ -54,7 +54,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.11";
+    private static final String VERSION = "1.3.12";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -83,7 +83,7 @@ public final class PocketDroidSetupApp {
             "6 GB — upstream QEMU profile"
     });
     private final JLabel qemuStatus = new JLabel("Checking QEMU…");
-    private final JLabel diskStatus = new JLabel("64 GB virtual maximum · sparse disk");
+    private final JLabel diskStatus = new JLabel("64 GB virtual maximum · dynamically expanding VHDX");
     private final JLabel freeSpaceStatus = new JLabel("Checking free disk space…");
     private final JLabel status = new JLabel("Ready");
     private final JProgressBar progress = new JProgressBar();
@@ -203,7 +203,7 @@ public final class PocketDroidSetupApp {
         note.gridy++;
         storageNotes.add(freeSpaceStatus, note);
         note.gridy++;
-        JLabel noteText = label("Keep at least 20 GB free on the selected drive. The Android ISO is stored alongside a dynamic VHDX containing an 8 GB persistent data image.");
+        JLabel noteText = label("Keep at least 20 GB free on the selected drive. The Android ISO is stored alongside a dynamically expanding VHDX containing an 8 GB persistent data image.");
         noteText.setForeground(new java.awt.Color(166, 181, 205));
         storageNotes.add(noteText, note);
         storagePanel.add(storageNotes, BorderLayout.SOUTH);
@@ -806,26 +806,53 @@ public final class PocketDroidSetupApp {
                     if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
                     if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false }
 
-                    if ($disk.PartitionStyle -eq 'RAW') {
+                    $needsFormat = $disk.PartitionStyle -eq 'RAW'
+                    if ($needsFormat) {
                         Initialize-Disk -Number $disk.Number -PartitionStyle GPT -ErrorAction Stop | Out-Null
-                        $partition = New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
-                        Format-Volume -Partition $partition -FileSystem exFAT -NewFileSystemLabel 'LINEAGE' -AllocationUnitSize 131072 -Confirm:$false -Force | Out-Null
+                        $partition = New-Partition -DiskNumber $disk.Number -UseMaximumSize -ErrorAction Stop
                     } else {
                         $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
                         if (-not $partition) { throw 'The existing Android 17 VHDX has no usable partition.' }
-                        if (-not $partition.DriveLetter) {
-                            $used = @(Get-Volume | Where-Object { $_.DriveLetter } | Select-Object -ExpandProperty DriveLetter)
-                            $available = @('R','S','T','U','V','W','X','Y','Z','F','G','H','I') | Where-Object { $used -notcontains $_ } | Select-Object -First 1
-                            if (-not $available) { throw 'No free drive letter is available for the Android 17 storage volume.' }
-                            $partition = Set-Partition -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -NewDriveLetter $available -PassThru
-                        }
-                        $volume = Get-Volume -DriveLetter $partition.DriveLetter -ErrorAction Stop
-                        if ($volume.FileSystem -ne 'exFAT') { throw 'The existing Android 17 storage volume is not exFAT. It was not reformatted to protect your data.' }
                     }
 
+                    # Do not rely on -AssignDriveLetter: Windows can finish mounting the
+                    # VHDX before the Storage provider publishes the new letter. Assign
+                    # one explicitly, then re-query until the provider sees it.
                     $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
-                    if (-not $partition.DriveLetter) { throw 'Windows did not assign a drive letter to Android 17 storage.' }
-                    $volumeRoot = "$($partition.DriveLetter):\"
+                    if (-not $partition) { throw 'Windows mounted the Android 17 VHDX but did not expose its data partition.' }
+                    if (-not $partition.DriveLetter) {
+                        $used = @(Get-Volume | Where-Object { $_.DriveLetter } | Select-Object -ExpandProperty DriveLetter)
+                        $available = @('R','S','T','U','V','W','X','Y','Z','F','G','H','I','J','K','L','M','N','O','P','Q') | Where-Object { $used -notcontains $_ } | Select-Object -First 1
+                        if (-not $available) { throw 'No free drive letter is available for the Android 17 storage volume.' }
+                        Set-Partition -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -NewDriveLetter $available -ErrorAction Stop | Out-Null
+                    }
+
+                    $partition = $null
+                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                        $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
+                        if ($partition -and $partition.DriveLetter) { break }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    if (-not $partition -or -not $partition.DriveLetter) {
+                        throw ('Windows attached Android 17 storage but its drive letter was not visible after 10 seconds. Disk number: ' + $disk.Number)
+                    }
+
+                    $volume = Get-Volume -Partition $partition -ErrorAction Stop
+                    if ($needsFormat -or $volume.FileSystem -eq 'RAW' -or [string]::IsNullOrWhiteSpace([string]$volume.FileSystem)) {
+                        Format-Volume -Partition $partition -FileSystem exFAT -NewFileSystemLabel 'LINEAGE' -AllocationUnitSize 131072 -Confirm:$false -Force -ErrorAction Stop | Out-Null
+                    } elseif ($volume.FileSystem -ne 'exFAT') {
+                        throw ('The existing Android 17 storage volume uses ' + $volume.FileSystem + ', not exFAT. It was not reformatted to protect your data.')
+                    }
+
+                    # Formatting can refresh the Storage provider's partition object.
+                    $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1048576 } | Select-Object -First 1
+                    $volume = Get-Volume -Partition $partition -ErrorAction Stop
+                    $driveLetter = [string]$partition.DriveLetter
+                    if ([string]::IsNullOrWhiteSpace($driveLetter)) { $driveLetter = [string]$volume.DriveLetter }
+                    if ([string]::IsNullOrWhiteSpace($driveLetter)) {
+                        throw 'The Android 17 volume was formatted but Windows did not publish its drive letter. The VHDX is preserved; retry preparation.'
+                    }
+                    $volumeRoot = "$($driveLetter):\"
                     $isoDestination = Join-Path $volumeRoot 'lineage-pc.iso'
                     Copy-Item -LiteralPath $IsoPath -Destination $isoDestination -Force
                     $persistDirectory = Join-Path $volumeRoot 'LineageOS'
@@ -974,7 +1001,7 @@ public final class PocketDroidSetupApp {
     }
 
     private void updateDiskStatus() {
-        diskStatus.setText(selectedDiskSize() + " virtual maximum · sparse disk (uses real storage as it grows)");
+        diskStatus.setText(selectedDiskSize() + " virtual maximum · dynamically expanding VHDX (uses real storage as it grows)");
     }
 
     private String selectedDiskSize() {
