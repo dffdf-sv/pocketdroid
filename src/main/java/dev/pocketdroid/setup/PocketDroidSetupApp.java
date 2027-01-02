@@ -32,6 +32,9 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.security.MessageDigest;
@@ -54,7 +57,7 @@ import java.util.function.Consumer;
  * sparse data disk, and the exact properties file consumed by the PocketDroid mod.
  */
 public final class PocketDroidSetupApp {
-    private static final String VERSION = "1.3.27";
+    private static final String VERSION = "1.3.28";
     private static final String WINGET_QEMU_ID = "SoftwareFreedomConservancy.QEMU";
     private static final String QEMU_INSTALLER_URL =
             "https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe";
@@ -392,14 +395,13 @@ public final class PocketDroidSetupApp {
             Path kernelBase = dataFolder.resolve("lineage-pc-kernel-" + bootImageId + ".img");
             Path initrdBase = dataFolder.resolve("lineage-pc-initrd-" + bootImageId + ".img");
             Path kernel = extractIsoFile(iso, "lineage/kernel", kernelBase);
+            // LineageOS PC's initrd contains pc-init (not Android's init.rc). Keep
+            // it byte-for-byte intact; touchscreen support is supplied as a system
+            // overlay add-on on the writable USB data disk instead.
             Path initrd = extractIsoFile(iso, "lineage/initrd.img", initrdBase);
-            // QEMU usb-tablet uses absolute coordinates, but Android-x86 can
-            // classify its 0627:0001 input device as a touchpad. Overlay an init
-            // action that installs the matching IDC before InputReader starts.
-            Path touchInitrd = dataFolder.resolve("lineage-pc-initrd-" + bootImageId + "-touch.img");
-            initrd = patchInitrdForTouchscreen(initrd, touchInitrd, dataFolder.resolve("pocketdroid-touch-initrc.tmp"));
             Path pcx = dataFolder.resolve("android17-userdata.pcx");
             extractInitrdFile(initrd, "persist/userdata.pcx", pcx);
+            Path touchAddonZip = createTouchscreenAddonZip(dataFolder);
             if (Files.size(kernel) < 1024L * 1024L || Files.size(kernel) > 256L * 1024L * 1024L) {
                 throw new IOException("The Android 17 ISO contains an unexpected kernel size.");
             }
@@ -439,7 +441,7 @@ public final class PocketDroidSetupApp {
             }
 
             // Windows DiskPart creates a dynamic VHDX that can be attached through Mount-DiskImage.
-            preparePersistentMedia(disk, iso, pcx, requestedDataBytes);
+            preparePersistentMedia(disk, iso, pcx, requestedDataBytes, touchAddonZip);
 
             Properties config = new Properties();
             config.setProperty("qemuPath", qemu.toString());
@@ -779,82 +781,69 @@ public final class PocketDroidSetupApp {
         throw new IOException("The Android initrd does not contain " + wanted + ".");
     }
 
-    private static void writeCpioPadding(java.io.ByteArrayOutputStream output) {
-        while ((output.size() & 3) != 0) output.write(0);
-    }
-
-    private static void writeNewcEntry(java.io.ByteArrayOutputStream output, String name, byte[] data, int inode)
-            throws IOException {
-        byte[] nameBytes = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        int nameSize = nameBytes.length + 1;
-        String header = String.format(Locale.ROOT,
-                "070701%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x",
-                inode, 0100644, 0, 0, 1, 0, data.length, 0, 0, 0, 0, nameSize, 0);
-        output.write(header.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-        output.write(nameBytes);
-        output.write(0);
-        writeCpioPadding(output);
-        output.write(data);
-        writeCpioPadding(output);
-    }
-
-    private static Path patchInitrdForTouchscreen(Path original, Path destination, Path temporaryInitRc)
-            throws IOException {
-        extractInitrdFile(original, "init.rc", temporaryInitRc);
-        try {
-            String initRc = Files.readString(temporaryInitRc, java.nio.charset.StandardCharsets.UTF_8);
-            String marker = "Vendor_0627_Product_0001.idc";
-            if (initRc.contains(marker)) {
-                return original;
+    private Path createTouchscreenAddonZip(Path dataFolder) throws IOException {
+        Path addonZip = dataFolder.resolve("pocketdroid-touchscreen-addon.zip");
+        Path addonImage = Files.createTempFile(dataFolder, "pocketdroid-touchscreen-", ".img");
+        try (InputStream bundled = PocketDroidSetupApp.class.getResourceAsStream("/pocketdroid-touch-addon.img")) {
+            if (bundled == null) {
+                throw new IOException("The PocketDroid Android touchscreen add-on is missing from this Setup build.");
             }
-            String touchAction = "\n# PocketDroid: treat QEMU USB tablet input as finger touchscreen events.\n"
-                    + "on post-fs-data\n"
-                    + "    mkdir /data/system/devices 0771 system system\n"
-                    + "    mkdir /data/system/devices/idc 0771 system system\n"
-                    + "    write /data/system/devices/idc/" + marker + " touch.deviceType = touchScreen\n"
-                    + "    chown system system /data/system/devices/idc/" + marker + "\n"
-                    + "    chmod 0644 /data/system/devices/idc/" + marker + "\n";
-            String patchedInitRc = initRc.endsWith("\n") ? initRc + touchAction : initRc + "\n" + touchAction;
-            byte[] initBytes = patchedInitRc.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-
-            java.io.ByteArrayOutputStream overlay = new java.io.ByteArrayOutputStream();
-            writeNewcEntry(overlay, "init.rc", initBytes, 1);
-            writeNewcEntry(overlay, "TRAILER!!!", new byte[0], 0);
-            Files.createDirectories(destination.toAbsolutePath().getParent());
-
-            // Setup is intentionally rerunnable. Reuse a complete overlay from an
-            // earlier run; if an incomplete file exists, select a fresh unique path
-            // instead of truncating a file that could still be mapped by QEMU.
-            if (Files.isRegularFile(destination) && Files.size(destination) > Files.size(original)) {
-                try (RandomAccessFile existing = new RandomAccessFile(destination.toFile(), "r")) {
-                    existing.seek(Files.size(original));
-                    byte[] magic = new byte[6];
-                    existing.readFully(magic);
-                    if ("070701".equals(new String(magic, java.nio.charset.StandardCharsets.US_ASCII))) {
-                        return destination;
-                    }
-                } catch (IOException ignored) {
-                    // Treat a partial/invalid overlay as unusable and leave it untouched.
-                }
-            }
-            Path outputPath = destination;
-            if (Files.exists(outputPath)) {
-                outputPath = outputPath.resolveSibling(
-                        outputPath.getFileName().toString().replace(".img", "-" + java.util.UUID.randomUUID() + ".img"));
-            }
-            Files.copy(original, outputPath);
-            Files.write(outputPath, overlay.toByteArray(), StandardOpenOption.APPEND);
-            return outputPath;
-        } finally {
-            Files.deleteIfExists(temporaryInitRc);
+            Files.copy(bundled, addonImage, StandardCopyOption.REPLACE_EXISTING);
         }
+        try (var file = Files.newOutputStream(addonZip, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+             ZipOutputStream zip = new ZipOutputStream(file)) {
+            addStoredZipFile(zip, "addon.img", addonImage);
+            byte[] manifest = ("{\n"
+                    + "  \"name\": \"PocketDroid touchscreen input\",\n"
+                    + "  \"version\": \"1\",\n"
+                    + "  \"description\": \"Maps QEMU absolute tablet input to Android finger touches.\"\n"
+                    + "}\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            addStoredZipBytes(zip, "addon.json", manifest);
+        } finally {
+            Files.deleteIfExists(addonImage);
+        }
+        return addonZip;
+    }
+
+    private static void addStoredZipFile(ZipOutputStream zip, String name, Path file) throws IOException {
+        CRC32 crc = new CRC32();
+        try (InputStream input = Files.newInputStream(file)) {
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) >= 0) if (count > 0) crc.update(buffer, 0, count);
+        }
+        long size = Files.size(file);
+        ZipEntry entry = new ZipEntry(name);
+        entry.setMethod(ZipEntry.STORED);
+        entry.setSize(size);
+        entry.setCompressedSize(size);
+        entry.setCrc(crc.getValue());
+        zip.putNextEntry(entry);
+        try (InputStream input = Files.newInputStream(file)) {
+            input.transferTo(zip);
+        }
+        zip.closeEntry();
+    }
+
+    private static void addStoredZipBytes(ZipOutputStream zip, String name, byte[] bytes) throws IOException {
+        CRC32 crc = new CRC32();
+        crc.update(bytes);
+        ZipEntry entry = new ZipEntry(name);
+        entry.setMethod(ZipEntry.STORED);
+        entry.setSize(bytes.length);
+        entry.setCompressedSize(bytes.length);
+        entry.setCrc(crc.getValue());
+        zip.putNextEntry(entry);
+        zip.write(bytes);
+        zip.closeEntry();
     }
 
     private static String psLiteral(String value) {
         return "'" + value.replace("'", "''") + "'";
     }
 
-    private void preparePersistentMedia(Path vhdx, Path iso, Path pcx, long requestedDataBytes) throws Exception {
+    private void preparePersistentMedia(Path vhdx, Path iso, Path pcx, long requestedDataBytes, Path touchAddonZip) throws Exception {
         Path scriptPath = defaultDataFolder().resolve("prepare-android17-storage.ps1");
         Path logPath = defaultDataFolder().resolve("prepare-android17-storage.log");
         Files.createDirectories(scriptPath.getParent());
@@ -864,6 +853,7 @@ public final class PocketDroidSetupApp {
                 $IsoPath = %s
                 $PcxPath = %s
                 $LogPath = %s
+                $TouchAddonZipPath = %s
                 $RequestedDataBytes = [long]%d
                 $MaximumSizeMb = [long]%d
                 $mountedByUs = $false
@@ -1077,6 +1067,17 @@ public final class PocketDroidSetupApp {
                         throw ('Windows did not expose the formatted exFAT Android 17 volume at ' + $driveRoot + '. ' + $fsInfoText.Trim())
                     }
 
+                    $stage = 'install the Android touchscreen system add-on'
+                    $addonDirectory = Join-Path $volumeRoot 'lineage-pc-addons'
+                    New-Item -ItemType Directory -Path $addonDirectory -Force | Out-Null
+                    $addonDestination = Join-Path $addonDirectory 'pocketdroid-touchscreen.zip'
+                    Copy-Item -LiteralPath $TouchAddonZipPath -Destination $addonDestination -Force
+                    if (-not (Test-Path -LiteralPath $addonDestination) -or
+                        (Get-Item -LiteralPath $addonDestination).Length -lt 1024) {
+                        throw 'The Android touchscreen add-on could not be copied to the persistent USB storage.'
+                    }
+                    [System.IO.File]::AppendAllText($LogPath, 'Installed the PocketDroid touchscreen add-on on the USB data disk.' + [Environment]::NewLine)
+
                     $stage = 'create the persistent Android userdata image'
                     $persistDirectory = Join-Path $volumeRoot 'LineageOS'
                     New-Item -ItemType Directory -Path $persistDirectory -Force | Out-Null
@@ -1135,7 +1136,7 @@ public final class PocketDroidSetupApp {
                 }
                 exit 0
                 """.formatted(psLiteral(vhdx.toString()), psLiteral(iso.toString()), psLiteral(pcx.toString()),
-                psLiteral(logPath.toString()), requestedDataBytes, selectedDiskSizeMb());
+                psLiteral(logPath.toString()), psLiteral(touchAddonZip.toString()), requestedDataBytes, selectedDiskSizeMb());
         Files.writeString(scriptPath, script, java.nio.charset.StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
         Files.deleteIfExists(logPath);
