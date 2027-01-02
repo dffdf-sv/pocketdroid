@@ -32,8 +32,8 @@ jobs:
           cat > build/touch-root/vendor/etc/init/init.pocketdroid-phone-mode.rc <<'EOF'
           service pocketdroid-phone-mode /system/bin/sh /vendor/bin/pocketdroid-phone-mode.sh
               class late_start
-              user root
-              group root
+              user shell
+              group shell
               disabled
               oneshot
 
